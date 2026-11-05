@@ -22,6 +22,12 @@ grants and token-bearing URLs are not emitted.
 The backend authorization exception for Actions installation credentials is
 intentionally out of scope for this repository and remains deferred.
 
+## Installation
+
+```sh
+gh extension install github/gh-pr-artifact
+```
+
 ## Development
 
 ```sh
@@ -29,4 +35,12 @@ go test ./...
 go vet ./...
 go build -o gh-pr-artifact .
 ./gh-pr-artifact --help
+```
+
+Pushing a `v*` tag runs the release workflow, which publishes precompiled
+binaries for supported platforms. For example:
+
+```sh
+git tag v0.1.0
+git push origin v0.1.0
 ```
