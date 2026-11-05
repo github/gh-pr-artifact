@@ -131,9 +131,13 @@ func TestUpsertValidatesBeforeCreatingClient(t *testing.T) {
 }
 
 type fakeClient struct {
-	resolved api.PullRequest
-	artifact api.Artifact
-	upload   func(attachments.UserAsset) (string, error)
+	resolved   api.PullRequest
+	artifact   api.Artifact
+	artifacts  []api.Artifact
+	listErr    error
+	listRepo   repository.Repository
+	listNumber int
+	upload     func(attachments.UserAsset) (string, error)
 
 	uploads   int
 	puts      int
@@ -143,6 +147,12 @@ type fakeClient struct {
 
 func (f *fakeClient) ResolvePullRequest(context.Context, repository.Repository, int) (api.PullRequest, error) {
 	return f.resolved, nil
+}
+
+func (f *fakeClient) ListArtifacts(_ context.Context, repo repository.Repository, number int) ([]api.Artifact, error) {
+	f.listRepo = repo
+	f.listNumber = number
+	return f.artifacts, f.listErr
 }
 
 func (f *fakeClient) UploadAttachment(_ context.Context, _ repository.Repository, _ api.PullRequest, asset attachments.UserAsset) (string, error) {

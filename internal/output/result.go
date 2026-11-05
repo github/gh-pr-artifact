@@ -4,6 +4,9 @@ import (
 	"fmt"
 	"io"
 	"strings"
+	"text/tabwriter"
+
+	"github.com/github/gh-pr-artifact/internal/api"
 )
 
 // Result identifies one saved artifact in stable command output.
@@ -42,6 +45,37 @@ func (p Printer) Failure(result Result, action string, err error) {
 		return
 	}
 	fmt.Fprintf(p.ErrOut, "X Failed to %s: %s\n", action, clean(err.Error()))
+}
+
+// List prints artifact identities and associated commits without their bodies.
+func (p Printer) List(artifacts []api.Artifact) error {
+	out := p.Out
+	tty := p.isTTY()
+	var table *tabwriter.Writer
+	if tty {
+		if len(artifacts) == 0 {
+			_, err := fmt.Fprintln(out, "No artifacts found")
+			return err
+		}
+		table = tabwriter.NewWriter(out, 0, 4, 2, ' ', 0)
+		out = table
+		if _, err := fmt.Fprintln(out, "NUMBER\tNAME\tCOMMIT"); err != nil {
+			return err
+		}
+	}
+	for _, artifact := range artifacts {
+		commit := artifact.CommitOID
+		if tty && len(commit) > 7 {
+			commit = commit[:7]
+		}
+		if _, err := fmt.Fprintf(out, "%d\t%s\t%s\n", artifact.Number, clean(artifact.Name), clean(commit)); err != nil {
+			return err
+		}
+	}
+	if tty {
+		return table.Flush()
+	}
+	return nil
 }
 
 func (p Printer) printLine(status string, result Result, reason string) {

@@ -1,6 +1,6 @@
 # gh-pr-artifact
 
-`gh-pr-artifact` is a standalone GitHub CLI extension for creating or replacing
+`gh-pr-artifact` is a standalone GitHub CLI extension for listing, creating, or replacing
 named Markdown pull request artifacts, including native image and video
 attachments.
 
@@ -18,6 +18,18 @@ gh pr-artifact upsert 123 --repo OWNER/REPO \
 The target may be a pull request number or URL. A URL selects its own host and
 repository; otherwise `--repo`, `GH_REPO`, or the current checkout is used.
 `--commit` defaults to the resolved pull request head OID.
+
+## Listing artifacts
+
+```sh
+gh pr-artifact list 123 --repo OWNER/REPO
+gh pr-artifact list https://github.com/OWNER/REPO/pull/123
+```
+
+Lists all artifacts, following pagination automatically. Terminal output shows
+artifact numbers, names, and abbreviated commit OIDs. When piped or redirected,
+output is headerless tab-separated rows of number, name, and full commit OID.
+An empty list produces no rows when piped and "No artifacts found" in a terminal.
 
 ## Markdown attachments
 

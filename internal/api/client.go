@@ -24,7 +24,7 @@ type PullRequest struct {
 	HeadOID      string
 }
 
-// Artifact is the artifact returned by the named upsert endpoint.
+// Artifact is a pull request artifact returned by the API.
 type Artifact struct {
 	ID        int64  `json:"id"`
 	Number    int    `json:"number"`
@@ -38,6 +38,7 @@ type Client interface {
 	ResolvePullRequest(context.Context, repository.Repository, int) (PullRequest, error)
 	UploadAttachment(context.Context, repository.Repository, PullRequest, attachments.UserAsset) (string, error)
 	PutArtifact(context.Context, repository.Repository, PullRequest, string, string, string) (Artifact, error)
+	ListArtifacts(context.Context, repository.Repository, int) ([]Artifact, error)
 }
 
 // Factory creates a host-specific client after the target host is selected.
@@ -176,6 +177,35 @@ func (c *client) PutArtifact(ctx context.Context, repo repository.Repository, pu
 		return Artifact{}, err
 	}
 	return artifact, nil
+}
+
+func (c *client) ListArtifacts(ctx context.Context, repo repository.Repository, number int) ([]Artifact, error) {
+	var artifacts []Artifact
+	for page := 1; ; page++ {
+		endpoint := fmt.Sprintf(
+			"repos/%s/%s/pulls/%d/artifacts?per_page=100&page=%d",
+			escape(repo.Owner), escape(repo.Name), number, page,
+		)
+		response, err := c.rest.RequestWithContext(ctx, http.MethodGet, endpoint, nil)
+		if err != nil {
+			return nil, err
+		}
+		if response.StatusCode != http.StatusOK {
+			io.Copy(io.Discard, response.Body)
+			response.Body.Close()
+			return nil, fmt.Errorf("artifact listing returned unexpected HTTP status %d", response.StatusCode)
+		}
+		var batch []Artifact
+		err = json.NewDecoder(response.Body).Decode(&batch)
+		response.Body.Close()
+		if err != nil {
+			return nil, err
+		}
+		artifacts = append(artifacts, batch...)
+		if !strings.Contains(response.Header.Get("Link"), `rel="next"`) {
+			return artifacts, nil
+		}
+	}
 }
 
 func verifyArtifact(artifact Artifact, name, body, commitOID string) error {

@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"net/http"
 	"os"
@@ -132,6 +133,92 @@ func TestPutArtifactRejectsUnexpectedSuccessStatus(t *testing.T) {
 	}
 }
 
+func TestListArtifactsPaginates(t *testing.T) {
+	requests := 0
+	client := newTestClient(t, func(request *http.Request) (*http.Response, error) {
+		requests++
+		if request.Method != http.MethodGet || request.URL.Path != "/repos/octo/project/pulls/12/artifacts" {
+			t.Fatalf("unexpected request: %s %s", request.Method, request.URL)
+		}
+		if got, want := request.URL.RawQuery, fmt.Sprintf("per_page=100&page=%d", requests); got != want {
+			t.Fatalf("query %q, want %q", got, want)
+		}
+		if request.Header.Get("Authorization") != "token test-token" {
+			t.Fatal("missing authentication")
+		}
+		switch requests {
+		case 1:
+			response := jsonResponse(http.StatusOK, `[{"id":42,"number":1,"name":"report","body":"first","commit_oid":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}]`)
+			response.Header.Set("Link", `<http://api.github.localhost/repositories/99/pulls/12/artifacts?per_page=100&page=2>; rel="next"`)
+			return response, nil
+		case 2:
+			response := jsonResponse(http.StatusOK, `[{"id":43,"number":2,"name":"report","body":"second","commit_oid":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}]`)
+			response.Header.Set("Link", `<http://api.github.localhost/repositories/99/pulls/12/artifacts?per_page=100&page=1>; rel="prev"`)
+			return response, nil
+		default:
+			t.Fatalf("unexpected page %d", requests)
+			return nil, nil
+		}
+	})
+	artifacts, err := client.ListArtifacts(
+		context.Background(),
+		repository.Repository{Host: "github.localhost", Owner: "octo", Name: "project"},
+		12,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if requests != 2 || len(artifacts) != 2 || artifacts[0].Number != 1 || artifacts[1].Number != 2 || artifacts[1].Body != "second" {
+		t.Fatalf("unexpected listing after %d requests: %#v", requests, artifacts)
+	}
+}
+
+func TestListArtifactsEmptyAndErrors(t *testing.T) {
+	tests := []struct {
+		name    string
+		status  int
+		body    string
+		wantErr string
+	}{
+		{name: "empty", status: http.StatusOK, body: `[]`},
+		{name: "not found", status: http.StatusNotFound, body: `{"message":"Not Found"}`, wantErr: "Not Found"},
+		{name: "malformed", status: http.StatusOK, body: `{`, wantErr: "unexpected EOF"},
+		{name: "unexpected status", status: http.StatusAccepted, body: `[]`, wantErr: "unexpected HTTP status 202"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			client := newTestClient(t, func(*http.Request) (*http.Response, error) {
+				return jsonResponse(tt.status, tt.body), nil
+			})
+			artifacts, err := client.ListArtifacts(context.Background(), repository.Repository{Host: "github.localhost", Owner: "octo", Name: "project"}, 12)
+			if tt.wantErr == "" {
+				if err != nil || len(artifacts) != 0 {
+					t.Fatalf("artifacts=%#v error=%v", artifacts, err)
+				}
+			} else if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+				t.Fatalf("error %v, want %q", err, tt.wantErr)
+			}
+		})
+	}
+}
+
+func TestListArtifactsDiscardsPartialResultsOnFailure(t *testing.T) {
+	requests := 0
+	client := newTestClient(t, func(*http.Request) (*http.Response, error) {
+		requests++
+		if requests == 1 {
+			response := jsonResponse(http.StatusOK, `[{"id":42,"number":1,"name":"report"}]`)
+			response.Header.Set("Link", `<http://api.github.localhost/next>; rel="next"`)
+			return response, nil
+		}
+		return jsonResponse(http.StatusForbidden, `{"message":"Forbidden"}`), nil
+	})
+	artifacts, err := client.ListArtifacts(context.Background(), repository.Repository{Host: "github.localhost", Owner: "octo", Name: "project"}, 12)
+	if err == nil || artifacts != nil || requests != 2 {
+		t.Fatalf("artifacts=%#v error=%v requests=%d", artifacts, err, requests)
+	}
+}
+
 func TestValidateAssetURLRejectsUnexpectedPathOrHost(t *testing.T) {
 	tests := []struct {
 		name string
@@ -171,7 +258,11 @@ func TestResolvePullRequestValidatesTarget(t *testing.T) {
 type roundTripFunc func(*http.Request) (*http.Response, error)
 
 func (fn roundTripFunc) RoundTrip(request *http.Request) (*http.Response, error) {
-	return fn(request)
+	response, err := fn(request)
+	if response != nil {
+		response.Request = request
+	}
+	return response, err
 }
 
 func newTestClient(t *testing.T, transport roundTripFunc) *client {

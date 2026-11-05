@@ -43,11 +43,12 @@ func MainDependencies() Dependencies {
 func NewRootCmd(deps Dependencies, version string) *cobra.Command {
 	command := &cobra.Command{
 		Use:           "pr-artifact",
-		Short:         "Create or replace named pull request artifacts",
+		Short:         "Create, replace, or list pull request artifacts",
 		SilenceErrors: true,
 		SilenceUsage:  true,
 		Version:       version,
 	}
 	command.AddCommand(NewUpsertCmd(deps, nil))
+	command.AddCommand(NewListCmd(deps, nil))
 	return command
 }

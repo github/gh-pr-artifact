@@ -1,14 +1,38 @@
 ---
 name: gh-pr-artifact
-description: Create or replace a named Markdown pull request artifact using the gh-pr-artifact GitHub CLI extension, optionally uploading local screenshots, images, or videos. Use for publishing reports, visual comparisons, or recordings as PR artifacts, not Actions workflow artifacts, PR comments, or PR descriptions.
+description: List, create, or replace Markdown pull request artifacts using the gh-pr-artifact GitHub CLI extension, optionally uploading local screenshots, images, or videos when publishing. Use for discovering PR artifacts or publishing reports, visual comparisons, or recordings, not Actions workflow artifacts, PR comments, or PR descriptions.
 ---
 
-# Publish pull request artifacts
+# List and publish pull request artifacts
 
-Use `gh pr-artifact upsert` to publish a complete Markdown document under a
+Use `gh pr-artifact list` to discover existing artifacts and
+`gh pr-artifact upsert` to publish a complete Markdown document under a
 stable name on a pull request. Reusing the name replaces the artifact's body;
 it does not append to the existing body. This extension does not edit the PR
 description or post a comment.
+
+## List existing artifacts
+
+```sh
+gh pr-artifact list 123 --repo OWNER/REPO
+gh pr-artifact list https://github.com/OWNER/REPO/pull/123
+```
+
+`list` is read-only: it does not publish content or upload files. It lists all
+artifacts, following pagination automatically. Use it to discover existing names
+before choosing a name for an update. Names can repeat; retain artifact numbers
+to distinguish entries.
+
+The target is a positive PR number or URL. With a number, prefer an explicit
+`--repo [HOST/]OWNER/REPO` (`-R`); otherwise selection uses `GH_REPO` or the current
+checkout. A PR URL selects its own host and repository, overriding `--repo`.
+
+Terminal output is a table with `NUMBER`, `NAME`, and `COMMIT` columns, with
+commit OIDs abbreviated to seven characters. When piped or redirected, output
+is headerless, tab-separated rows of artifact number, name, and full commit OID;
+artifact bodies are not printed. An empty list exits successfully, printing
+"No artifacts found" in a terminal and nothing when piped. Failures exit nonzero
+and report an error on stderr; do not interpret a failed listing as an empty PR.
 
 ## Before publishing
 
@@ -128,7 +152,7 @@ rejected. Paths inside code fences and inline code are not rewritten.
 
 ## Verify the result and handle failures
 
-Check both the exit status and output. In non-TTY output, the command emits
+Check both the exit status and output. In non-TTY output, `upsert` emits
 five tab-separated fields, not JSON:
 
 ```text
