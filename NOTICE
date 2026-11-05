@@ -1,0 +1,11 @@
+This project includes adapted source from GitHub CLI:
+
+  Project: cli/cli
+  Revision: eeb44bc432c0107de002dadd34a61b4e2bd15882
+  Source: internal/attachments/{attach.go,flags.go,references.go,userasset.go}
+  License: MIT
+
+The snapshot preserves GitHub CLI's explicit-file validation, alt text,
+image/video rendering, Markdown destination rewriting, and append behavior.
+Changes are limited to the upload callback, exported validated-file metadata,
+and removal of dependencies on cli/cli internal packages.
