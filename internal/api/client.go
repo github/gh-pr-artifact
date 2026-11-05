@@ -9,10 +9,8 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"path"
 	"strconv"
 	"strings"
-	"time"
 
 	ghapi "github.com/cli/go-gh/v2/pkg/api"
 	"github.com/cli/go-gh/v2/pkg/repository"
@@ -48,7 +46,6 @@ type Factory func(string) (Client, error)
 type client struct {
 	rest       *ghapi.RESTClient
 	httpClient *http.Client
-	now        func() time.Time
 }
 
 // NewClient creates a go-gh client with authentication scoped to host.
@@ -56,9 +53,6 @@ func NewClient(host string) (Client, error) {
 	options := ghapi.ClientOptions{
 		Host:         host,
 		LogIgnoreEnv: true,
-		CheckRedirect: func(*http.Request, []*http.Request) error {
-			return http.ErrUseLastResponse
-		},
 	}
 	rest, err := ghapi.NewRESTClient(options)
 	if err != nil {
@@ -68,7 +62,7 @@ func NewClient(host string) (Client, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &client{rest: rest, httpClient: httpClient, now: time.Now}, nil
+	return &client{rest: rest, httpClient: httpClient}, nil
 }
 
 func (c *client) ResolvePullRequest(ctx context.Context, repo repository.Repository, number int) (PullRequest, error) {
@@ -105,23 +99,15 @@ func (c *client) ResolvePullRequest(ctx context.Context, repo repository.Reposit
 }
 
 func (c *client) UploadAttachment(ctx context.Context, repo repository.Repository, pull PullRequest, asset attachments.UserAsset) (string, error) {
-	reservation, err := c.reserveAttachment(ctx, repo, pull, asset)
-	if err != nil {
-		return "", fmt.Errorf("could not reserve upload for %s: %w", asset.Path(), err)
-	}
-	if !reservation.ExpiresAt.After(c.now()) {
-		return "", fmt.Errorf("could not upload %s: the upload grant is expired", asset.Path())
-	}
-
 	uploadURL := nativeUploadURL(repo.Host)
 	query := uploadURL.Query()
 	query.Set("name", asset.Name())
 	query.Set("content_type", asset.ContentType())
 	query.Set("repository_id", strconv.FormatInt(pull.RepositoryID, 10))
-	query.Set("pr_artifact_upload_token", reservation.UploadToken)
 	uploadURL.RawQuery = query.Encode()
 
-	body, err := asset.Open()
+	open := asset.Open
+	body, err := open()
 	if err != nil {
 		return "", fmt.Errorf("could not open %s for upload: %w", asset.Path(), err)
 	}
@@ -132,6 +118,7 @@ func (c *client) UploadAttachment(ctx context.Context, repo repository.Repositor
 		return "", err
 	}
 	request.ContentLength = asset.Size()
+	request.GetBody = open
 	request.Header.Set("Accept", "application/vnd.github+json")
 	request.Header.Set("Content-Type", "application/octet-stream")
 
@@ -141,6 +128,10 @@ func (c *client) UploadAttachment(ctx context.Context, repo repository.Repositor
 	}
 	defer response.Body.Close()
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
+		if response.StatusCode == http.StatusNotFound {
+			io.Copy(io.Discard, response.Body)
+			return "", fmt.Errorf("could not upload %s: attaching files requires write access to the repository", asset.Path())
+		}
 		return "", fmt.Errorf("failed to upload %s: %w", asset.Path(), ghapi.HandleHTTPError(response))
 	}
 
@@ -150,43 +141,10 @@ func (c *client) UploadAttachment(ctx context.Context, repo repository.Repositor
 	if err := json.NewDecoder(response.Body).Decode(&uploaded); err != nil {
 		return "", fmt.Errorf("failed to upload %s: %w", asset.Path(), err)
 	}
-	if err := validateAssetURL(uploaded.URL, repo.Host, reservation.AssetGUID); err != nil {
+	if err := validateAssetURL(uploaded.URL, repo.Host); err != nil {
 		return "", fmt.Errorf("failed to upload %s: %w", asset.Path(), err)
 	}
 	return uploaded.URL, nil
-}
-
-type reservation struct {
-	UploadToken string    `json:"upload_token"`
-	AssetGUID   string    `json:"asset_guid"`
-	ExpiresAt   time.Time `json:"expires_at"`
-}
-
-func (c *client) reserveAttachment(ctx context.Context, repo repository.Repository, pull PullRequest, asset attachments.UserAsset) (reservation, error) {
-	payload, err := json.Marshal(struct {
-		Name        string `json:"name"`
-		ContentType string `json:"content_type"`
-		Size        int64  `json:"size"`
-	}{
-		Name:        asset.Name(),
-		ContentType: asset.ContentType(),
-		Size:        asset.Size(),
-	})
-	if err != nil {
-		return reservation{}, err
-	}
-	endpoint := fmt.Sprintf(
-		"repos/%s/%s/pulls/%d/artifacts/attachment-uploads",
-		escape(repo.Owner), escape(repo.Name), pull.Number,
-	)
-	var response reservation
-	if err := c.rest.DoWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(payload), &response); err != nil {
-		return reservation{}, err
-	}
-	if response.UploadToken == "" || response.AssetGUID == "" || response.ExpiresAt.IsZero() {
-		return reservation{}, errors.New("the server returned an incomplete upload grant")
-	}
-	return response, nil
 }
 
 func (c *client) PutArtifact(ctx context.Context, repo repository.Repository, pull PullRequest, name, body, commitOID string) (Artifact, error) {
@@ -236,7 +194,7 @@ func verifyArtifact(artifact Artifact, name, body, commitOID string) error {
 	return nil
 }
 
-func validateAssetURL(rawURL, host, assetGUID string) error {
+func validateAssetURL(rawURL, host string) error {
 	u, err := url.Parse(rawURL)
 	if err != nil || u.User != nil || u.Hostname() == "" {
 		return errors.New("the server returned an invalid asset URL")
@@ -248,8 +206,9 @@ func validateAssetURL(rawURL, host, assetGUID string) error {
 	if u.Scheme != expectedScheme || !strings.EqualFold(u.Hostname(), host) || u.Port() != "" || u.RawQuery != "" || u.Fragment != "" {
 		return errors.New("the server returned an asset URL on an unexpected host")
 	}
-	if path.Dir(u.Path) != "/user-attachments/assets" || path.Base(u.Path) != assetGUID {
-		return errors.New("the server returned an asset URL that does not match the reserved asset")
+	assetID := strings.TrimPrefix(u.Path, "/user-attachments/assets/")
+	if assetID == u.Path || assetID == "" || strings.Contains(assetID, "/") {
+		return errors.New("the server returned an invalid asset URL")
 	}
 	return nil
 }

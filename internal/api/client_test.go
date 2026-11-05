@@ -2,13 +2,11 @@ package api
 
 import (
 	"context"
-	"errors"
 	"io"
 	"net/http"
 	"os"
 	"strings"
 	"testing"
-	"time"
 
 	ghapi "github.com/cli/go-gh/v2/pkg/api"
 	"github.com/cli/go-gh/v2/pkg/repository"
@@ -16,49 +14,38 @@ import (
 	"github.com/spf13/cobra"
 )
 
-func TestUploadAttachmentUsesScopedGrantAndVerifiesAsset(t *testing.T) {
+func TestUploadAttachmentUsesRepositoryScopedUserAssetEndpoint(t *testing.T) {
 	t.Chdir(t.TempDir())
 	if err := osWriteFile("shot.png", "file bytes"); err != nil {
 		t.Fatal(err)
 	}
 	asset := testAsset(t, "shot.png")
-	expires := time.Date(2026, 11, 5, 18, 0, 0, 0, time.UTC)
 	requests := 0
 
 	client := newTestClient(t, func(request *http.Request) (*http.Response, error) {
 		requests++
-		switch request.URL.Host {
-		case "api.github.localhost":
-			if request.Method != http.MethodPost || request.URL.Path != "/repos/octo/project/pulls/12/artifacts/attachment-uploads" {
-				t.Fatalf("unexpected reservation request: %s %s", request.Method, request.URL.String())
-			}
-			body, _ := io.ReadAll(request.Body)
-			if string(body) != `{"name":"shot.png","content_type":"image/png","size":10}` {
-				t.Fatalf("unexpected reservation body: %s", body)
-			}
-			return jsonResponse(http.StatusCreated, `{"upload_token":"secret-grant","asset_guid":"asset-1","expires_at":"2026-11-05T18:00:00Z"}`), nil
-		case "uploads.github.localhost":
-			if request.Method != http.MethodPost || request.URL.Path != "/user-attachments/assets" {
-				t.Fatalf("unexpected upload request: %s %s", request.Method, request.URL.String())
-			}
-			query := request.URL.Query()
-			if query.Get("pr_artifact_upload_token") != "secret-grant" || query.Get("repository_id") != "99" || query.Get("content_type") != "image/png" {
-				t.Fatalf("unexpected upload query: %v", query)
-			}
-			if request.Header.Get("Authorization") != "token test-token" {
-				t.Fatalf("missing authentication header: %q", request.Header.Get("Authorization"))
-			}
-			body, _ := io.ReadAll(request.Body)
-			if string(body) != "file bytes" {
-				t.Fatalf("unexpected upload body: %q", body)
-			}
-			return jsonResponse(http.StatusCreated, `{"url":"http://github.localhost/user-attachments/assets/asset-1"}`), nil
-		default:
-			t.Fatalf("unexpected host: %s", request.URL.Host)
-			return nil, nil
+		if request.URL.Host != "uploads.github.localhost" || request.Method != http.MethodPost || request.URL.Path != "/user-attachments/assets" {
+			t.Fatalf("unexpected upload request: %s %s", request.Method, request.URL.String())
 		}
+		query := request.URL.Query()
+		if query.Get("name") != "shot.png" || query.Get("repository_id") != "99" || query.Get("content_type") != "image/png" {
+			t.Fatalf("unexpected upload query: %v", query)
+		}
+		if request.Header.Get("Authorization") != "token test-token" {
+			t.Fatalf("missing authentication header: %q", request.Header.Get("Authorization"))
+		}
+		if request.ContentLength != 10 {
+			t.Fatalf("unexpected content length: %d", request.ContentLength)
+		}
+		if request.GetBody == nil {
+			t.Fatal("upload request cannot be replayed after a redirect")
+		}
+		body, _ := io.ReadAll(request.Body)
+		if string(body) != "file bytes" {
+			t.Fatalf("unexpected upload body: %q", body)
+		}
+		return jsonResponse(http.StatusCreated, `{"url":"http://github.localhost/user-attachments/assets/asset-1"}`), nil
 	})
-	client.now = func() time.Time { return expires.Add(-time.Minute) }
 
 	got, err := client.UploadAttachment(
 		context.Background(),
@@ -72,25 +59,23 @@ func TestUploadAttachmentUsesScopedGrantAndVerifiesAsset(t *testing.T) {
 	if got != "http://github.localhost/user-attachments/assets/asset-1" {
 		t.Fatalf("unexpected URL: %s", got)
 	}
-	if requests != 2 {
-		t.Fatalf("got %d requests, want 2", requests)
+	if requests != 1 {
+		t.Fatalf("got %d requests, want 1", requests)
 	}
 }
 
-func TestUploadAttachmentDoesNotLeakGrantInTransportError(t *testing.T) {
+func TestUploadAttachmentExplainsNotFoundAsMissingWriteAccess(t *testing.T) {
 	t.Chdir(t.TempDir())
 	if err := osWriteFile("shot.png", "bytes"); err != nil {
 		t.Fatal(err)
 	}
 	asset := testAsset(t, "shot.png")
-
 	client := newTestClient(t, func(request *http.Request) (*http.Response, error) {
-		if request.URL.Host == "api.github.localhost" {
-			return jsonResponse(http.StatusCreated, `{"upload_token":"never-print-this","asset_guid":"asset-1","expires_at":"2026-11-05T18:00:00Z"}`), nil
+		if request.URL.Host != "uploads.github.localhost" {
+			t.Fatalf("unexpected host: %s", request.URL.Host)
 		}
-		return nil, errors.New("connection failed")
+		return jsonResponse(http.StatusNotFound, `{"message":"Not Found"}`), nil
 	})
-	client.now = func() time.Time { return time.Date(2026, 11, 5, 17, 0, 0, 0, time.UTC) }
 
 	_, err := client.UploadAttachment(
 		context.Background(),
@@ -101,8 +86,8 @@ func TestUploadAttachmentDoesNotLeakGrantInTransportError(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected an error")
 	}
-	if strings.Contains(err.Error(), "never-print-this") || strings.Contains(err.Error(), "pr_artifact_upload_token") {
-		t.Fatalf("grant leaked in error: %v", err)
+	if got, want := err.Error(), "could not upload shot.png: attaching files requires write access to the repository"; got != want {
+		t.Fatalf("error %q, want %q", got, want)
 	}
 }
 
@@ -147,19 +132,19 @@ func TestPutArtifactRejectsUnexpectedSuccessStatus(t *testing.T) {
 	}
 }
 
-func TestValidateAssetURLRejectsUnexpectedIdentityOrHost(t *testing.T) {
+func TestValidateAssetURLRejectsUnexpectedPathOrHost(t *testing.T) {
 	tests := []struct {
 		name string
 		url  string
-		guid string
 	}{
-		{name: "wrong host", url: "https://example.com/user-attachments/assets/asset-1", guid: "asset-1"},
-		{name: "wrong identity", url: "https://github.com/user-attachments/assets/asset-2", guid: "asset-1"},
-		{name: "query", url: "https://github.com/user-attachments/assets/asset-1?download=1", guid: "asset-1"},
+		{name: "wrong host", url: "https://example.com/user-attachments/assets/asset-1"},
+		{name: "wrong path", url: "https://github.com/assets/asset-1"},
+		{name: "missing identity", url: "https://github.com/user-attachments/assets/"},
+		{name: "query", url: "https://github.com/user-attachments/assets/asset-1?download=1"},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			if err := validateAssetURL(test.url, "github.com", test.guid); err == nil {
+			if err := validateAssetURL(test.url, "github.com"); err == nil {
 				t.Fatal("expected an error")
 			}
 		})
@@ -205,7 +190,7 @@ func newTestClient(t *testing.T, transport roundTripFunc) *client {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return &client{rest: rest, httpClient: httpClient, now: time.Now}
+	return &client{rest: rest, httpClient: httpClient}
 }
 
 func jsonResponse(status int, body string) *http.Response {

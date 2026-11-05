@@ -51,7 +51,7 @@ func TestUpsertPublishesSuccessfulUploadsAfterLaterFailure(t *testing.T) {
 		artifact: api.Artifact{ID: 42, Number: 7, Name: "report", CommitOID: strings.Repeat("a", 40)},
 		upload: func(asset attachments.UserAsset) (string, error) {
 			if asset.Name() == "after.png" {
-				return "", errors.New("reservation denied")
+				return "", errors.New("upload denied")
 			}
 			return "https://github.com/user-attachments/assets/before", nil
 		},
@@ -75,7 +75,7 @@ func TestUpsertPublishesSuccessfulUploadsAfterLaterFailure(t *testing.T) {
 	if fake.uploads != 2 || fake.puts != 1 {
 		t.Fatalf("uploads=%d puts=%d", fake.uploads, fake.puts)
 	}
-	if got := out.String(); !strings.HasPrefix(got, "saved\t7\treport\t\treservation denied") {
+	if got := out.String(); !strings.HasPrefix(got, "saved\t7\treport\t\tupload denied") {
 		t.Fatalf("unexpected output: %q", got)
 	}
 }
@@ -90,7 +90,7 @@ func TestUpsertDoesNotPublishWhenFirstUploadFails(t *testing.T) {
 	fake := &fakeClient{
 		resolved: api.PullRequest{Number: 12, RepositoryID: 99, HeadOID: strings.Repeat("a", 40)},
 		upload: func(attachments.UserAsset) (string, error) {
-			return "", errors.New("grant disabled")
+			return "", errors.New("upload disabled")
 		},
 	}
 	command := NewUpsertCmd(testDependencies(&out, fake), nil)
@@ -106,7 +106,7 @@ func TestUpsertDoesNotPublishWhenFirstUploadFails(t *testing.T) {
 	if fake.puts != 0 {
 		t.Fatalf("artifact was published %d times", fake.puts)
 	}
-	if got := out.String(); !strings.HasPrefix(got, "failed\t\treport\t\tgrant disabled") {
+	if got := out.String(); !strings.HasPrefix(got, "failed\t\treport\t\tupload disabled") {
 		t.Fatalf("unexpected output: %q", got)
 	}
 }
