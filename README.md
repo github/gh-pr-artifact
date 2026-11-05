@@ -4,6 +4,8 @@
 named Markdown pull request artifacts, including native image and video
 attachments.
 
+## Usage
+
 ```sh
 gh pr-artifact upsert 123 --repo OWNER/REPO \
   --name visual-report --body-file report.md \
@@ -14,6 +16,49 @@ gh pr-artifact upsert 123 --repo OWNER/REPO \
 The target may be a pull request number or URL. A URL selects its own host and
 repository; otherwise `--repo`, `GH_REPO`, or the current checkout is used.
 `--commit` defaults to the resolved pull request head OID.
+
+## Markdown attachments
+
+Reference local files normally from the Markdown body:
+
+```md
+# Visual report
+
+## Before
+
+![Login form before the change](./screenshots/before.png)
+
+## After
+
+![Login form after the change](./screenshots/after.png)
+```
+
+Then explicitly upload each referenced file with `--attach`:
+
+```sh
+gh pr-artifact upsert 123 --repo OWNER/REPO \
+  --name visual-report --body-file report.md \
+  --attach ./screenshots/before.png \
+  --attach ./screenshots/after.png
+```
+
+The extension replaces matching local Markdown destinations with their
+uploaded GitHub user-attachment URLs. Relative destinations are resolved
+against the `--body-file` directory first, then the current directory. An
+attached file that is not referenced in the body is appended to the artifact.
+
+Repeat `--attach` for up to 50 files. To set alt text for an image that is
+appended rather than already referenced, add it after `#` and quote the
+argument:
+
+```sh
+--attach './screenshots/after.png#Login form after the change'
+```
+
+Images may be PNG, JPG, JPEG, GIF, WebP, or SVG and must be at most 10 MB.
+Videos may be MP4, MOV, or WebM and must be at most 100 MB, although the server
+may enforce a lower plan-specific video limit. Videos are appended as player
+URLs and do not accept alt text.
 
 Attachments use the same repository-scoped user-attachment upload endpoint as
 GitHub CLI issue and pull request commands. Uploads require write access to the
