@@ -4,6 +4,8 @@
 named Markdown pull request artifacts, including native image and video
 attachments.
 
+For agent instructions, see the [gh-pr-artifact skill](.github/skills/gh-pr-artifact/SKILL.md).
+
 ## Usage
 
 ```sh
