@@ -171,6 +171,12 @@ intentionally out of scope for this repository and remains deferred.
 gh extension install github/gh-pr-artifact
 ```
 
+## Upgrade
+
+```sh
+gh extension upgrade github/gh-pr-artifact
+```
+
 ## Development
 
 ```sh
