@@ -2,12 +2,14 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
 	"os"
 	"strings"
 	"testing"
+	"time"
 
 	ghapi "github.com/cli/go-gh/v2/pkg/api"
 	"github.com/cli/go-gh/v2/pkg/repository"
@@ -148,11 +150,11 @@ func TestListArtifactsPaginates(t *testing.T) {
 		}
 		switch requests {
 		case 1:
-			response := jsonResponse(http.StatusOK, `[{"id":42,"number":1,"name":"report","body":"first","commit_oid":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}]`)
+			response := jsonResponse(http.StatusOK, `[{"id":42,"number":1,"name":"report","body":"first","commit_oid":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","updated_at":"2026-11-05T19:00:00Z"}]`)
 			response.Header.Set("Link", `<http://api.github.localhost/repositories/99/pulls/12/artifacts?per_page=100&page=2>; rel="next"`)
 			return response, nil
 		case 2:
-			response := jsonResponse(http.StatusOK, `[{"id":43,"number":2,"name":"report","body":"second","commit_oid":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}]`)
+			response := jsonResponse(http.StatusOK, `[{"id":43,"number":2,"name":"report","body":"second","commit_oid":null,"updated_at":null}]`)
 			response.Header.Set("Link", `<http://api.github.localhost/repositories/99/pulls/12/artifacts?per_page=100&page=1>; rel="prev"`)
 			return response, nil
 		default:
@@ -164,12 +166,16 @@ func TestListArtifactsPaginates(t *testing.T) {
 		context.Background(),
 		repository.Repository{Host: "github.localhost", Owner: "octo", Name: "project"},
 		12,
+		ListOptions{},
 	)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if requests != 2 || len(artifacts) != 2 || artifacts[0].Number != 1 || artifacts[1].Number != 2 || artifacts[1].Body != "second" {
 		t.Fatalf("unexpected listing after %d requests: %#v", requests, artifacts)
+	}
+	if artifacts[0].UpdatedAt == nil || artifacts[0].UpdatedAt.Format(time.RFC3339) != "2026-11-05T19:00:00Z" || artifacts[1].UpdatedAt != nil || artifacts[1].CommitOID != "" {
+		t.Fatalf("unexpected timestamps or unassociated commit: %#v", artifacts)
 	}
 }
 
@@ -190,7 +196,7 @@ func TestListArtifactsEmptyAndErrors(t *testing.T) {
 			client := newTestClient(t, func(*http.Request) (*http.Response, error) {
 				return jsonResponse(tt.status, tt.body), nil
 			})
-			artifacts, err := client.ListArtifacts(context.Background(), repository.Repository{Host: "github.localhost", Owner: "octo", Name: "project"}, 12)
+			artifacts, err := client.ListArtifacts(context.Background(), repository.Repository{Host: "github.localhost", Owner: "octo", Name: "project"}, 12, ListOptions{})
 			if tt.wantErr == "" {
 				if err != nil || len(artifacts) != 0 {
 					t.Fatalf("artifacts=%#v error=%v", artifacts, err)
@@ -213,9 +219,80 @@ func TestListArtifactsDiscardsPartialResultsOnFailure(t *testing.T) {
 		}
 		return jsonResponse(http.StatusForbidden, `{"message":"Forbidden"}`), nil
 	})
-	artifacts, err := client.ListArtifacts(context.Background(), repository.Repository{Host: "github.localhost", Owner: "octo", Name: "project"}, 12)
+	artifacts, err := client.ListArtifacts(context.Background(), repository.Repository{Host: "github.localhost", Owner: "octo", Name: "project"}, 12, ListOptions{})
 	if err == nil || artifacts != nil || requests != 2 {
 		t.Fatalf("artifacts=%#v error=%v requests=%d", artifacts, err, requests)
+	}
+}
+
+func TestListArtifactsSelectsCommitAndStopsAtLimit(t *testing.T) {
+	requests := 0
+	client := newTestClient(t, func(request *http.Request) (*http.Response, error) {
+		requests++
+		query := request.URL.Query()
+		if query.Get("commit_oid") != "all" || query.Get("per_page") != "2" || query.Get("page") != "1" {
+			t.Fatalf("unexpected query: %v", query)
+		}
+		response := jsonResponse(http.StatusOK, `[{"number":1},{"number":2}]`)
+		response.Header.Set("Link", `<http://api.github.localhost/next>; rel="next"`)
+		return response, nil
+	})
+	artifacts, err := client.ListArtifacts(context.Background(), repository.Repository{Host: "github.localhost", Owner: "octo", Name: "project"}, 12, ListOptions{CommitOID: "all", Limit: 2})
+	if err != nil || len(artifacts) != 2 || requests != 1 {
+		t.Fatalf("artifacts=%#v error=%v requests=%d", artifacts, err, requests)
+	}
+}
+
+func TestPutArtifactUnassociatedAndCreatedStatus(t *testing.T) {
+	client := newTestClient(t, func(request *http.Request) (*http.Response, error) {
+		var payload map[string]any
+		if err := json.NewDecoder(request.Body).Decode(&payload); err != nil {
+			t.Fatal(err)
+		}
+		if _, exists := payload["commit_oid"]; exists || payload["body"] != "body" {
+			t.Fatalf("unexpected payload: %#v", payload)
+		}
+		return jsonResponse(http.StatusCreated, `{"id":42,"number":7,"name":"report","body":"body","commit_oid":null}`), nil
+	})
+	artifact, err := client.PutArtifact(context.Background(), repository.Repository{Host: "github.localhost", Owner: "octo", Name: "project"}, PullRequest{Number: 12}, "report", "body", "")
+	if err != nil || !artifact.Created || artifact.CommitOID != "" {
+		t.Fatalf("artifact=%#v error=%v", artifact, err)
+	}
+}
+
+func TestCurrentUser(t *testing.T) {
+	for _, tt := range []struct {
+		body    string
+		wantErr bool
+	}{
+		{body: `{"id":1,"login":"octo"}`},
+		{body: `{"login":"octo"}`, wantErr: true},
+	} {
+		client := newTestClient(t, func(request *http.Request) (*http.Response, error) {
+			if request.Method != http.MethodGet || request.URL.Path != "/user" {
+				t.Fatalf("unexpected identity request: %s %s", request.Method, request.URL)
+			}
+			return jsonResponse(http.StatusOK, tt.body), nil
+		})
+		actor, err := client.CurrentUser(context.Background())
+		if (err != nil) != tt.wantErr || (!tt.wantErr && actor.ID != 1) {
+			t.Fatalf("actor=%#v error=%v", actor, err)
+		}
+	}
+}
+
+func TestDeleteArtifact(t *testing.T) {
+	for _, status := range []int{http.StatusNoContent, http.StatusAccepted, http.StatusForbidden} {
+		client := newTestClient(t, func(request *http.Request) (*http.Response, error) {
+			if request.Method != http.MethodDelete || request.URL.EscapedPath() != "/repos/octo/project/pulls/12/artifacts/visual%20report" {
+				t.Fatalf("unexpected delete: %s %s", request.Method, request.URL)
+			}
+			return jsonResponse(status, `{"message":"Forbidden"}`), nil
+		})
+		err := client.DeleteArtifact(context.Background(), repository.Repository{Host: "github.localhost", Owner: "octo", Name: "project"}, 12, "visual report")
+		if (err == nil) != (status == http.StatusNoContent) {
+			t.Fatalf("status=%d error=%v", status, err)
+		}
 	}
 }
 

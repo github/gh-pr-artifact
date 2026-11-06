@@ -11,13 +11,14 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"time"
 
 	ghapi "github.com/cli/go-gh/v2/pkg/api"
 	"github.com/cli/go-gh/v2/pkg/repository"
 	"github.com/github/gh-pr-artifact/internal/attachments"
 )
 
-// PullRequest is the resolved server-side target for an upsert.
+// PullRequest is the resolved server-side target for an artifact write.
 type PullRequest struct {
 	Number       int
 	RepositoryID int64
@@ -26,11 +27,27 @@ type PullRequest struct {
 
 // Artifact is a pull request artifact returned by the API.
 type Artifact struct {
-	ID        int64  `json:"id"`
-	Number    int    `json:"number"`
-	Name      string `json:"name"`
-	Body      string `json:"body"`
-	CommitOID string `json:"commit_oid"`
+	ID        int64      `json:"id"`
+	Number    int        `json:"number"`
+	Name      string     `json:"name"`
+	Body      string     `json:"body"`
+	CommitOID string     `json:"commit_oid"`
+	UpdatedAt *time.Time `json:"updated_at"`
+	CreatedAt *time.Time `json:"created_at"`
+	Creator   *Actor     `json:"creator"`
+	Created   bool       `json:"-"`
+}
+
+// Actor identifies an artifact creator or the authenticated user.
+type Actor struct {
+	ID    int64  `json:"id"`
+	Login string `json:"login"`
+}
+
+// ListOptions selects retained versions and bounds pagination.
+type ListOptions struct {
+	CommitOID string
+	Limit     int
 }
 
 // Client is the remote behavior used by the command.
@@ -38,7 +55,9 @@ type Client interface {
 	ResolvePullRequest(context.Context, repository.Repository, int) (PullRequest, error)
 	UploadAttachment(context.Context, repository.Repository, PullRequest, attachments.UserAsset) (string, error)
 	PutArtifact(context.Context, repository.Repository, PullRequest, string, string, string) (Artifact, error)
-	ListArtifacts(context.Context, repository.Repository, int) ([]Artifact, error)
+	ListArtifacts(context.Context, repository.Repository, int, ListOptions) ([]Artifact, error)
+	CurrentUser(context.Context) (Actor, error)
+	DeleteArtifact(context.Context, repository.Repository, int, string) error
 }
 
 // Factory creates a host-specific client after the target host is selected.
@@ -151,7 +170,7 @@ func (c *client) UploadAttachment(ctx context.Context, repo repository.Repositor
 func (c *client) PutArtifact(ctx context.Context, repo repository.Repository, pull PullRequest, name, body, commitOID string) (Artifact, error) {
 	payload, err := json.Marshal(struct {
 		Body      string `json:"body"`
-		CommitOID string `json:"commit_oid"`
+		CommitOID string `json:"commit_oid,omitempty"`
 	}{Body: body, CommitOID: commitOID})
 	if err != nil {
 		return Artifact{}, err
@@ -176,16 +195,24 @@ func (c *client) PutArtifact(ctx context.Context, repo repository.Repository, pu
 	if err := verifyArtifact(artifact, name, body, commitOID); err != nil {
 		return Artifact{}, err
 	}
+	artifact.Created = response.StatusCode == http.StatusCreated
 	return artifact, nil
 }
 
-func (c *client) ListArtifacts(ctx context.Context, repo repository.Repository, number int) ([]Artifact, error) {
-	var artifacts []Artifact
+func (c *client) ListArtifacts(ctx context.Context, repo repository.Repository, number int, options ListOptions) ([]Artifact, error) {
+	artifacts := []Artifact{}
+	perPage := 100
+	if options.Limit > 0 && options.Limit < perPage {
+		perPage = options.Limit
+	}
 	for page := 1; ; page++ {
 		endpoint := fmt.Sprintf(
-			"repos/%s/%s/pulls/%d/artifacts?per_page=100&page=%d",
-			escape(repo.Owner), escape(repo.Name), number, page,
+			"repos/%s/%s/pulls/%d/artifacts?per_page=%d&page=%d",
+			escape(repo.Owner), escape(repo.Name), number, perPage, page,
 		)
+		if options.CommitOID != "" {
+			endpoint += "&commit_oid=" + url.QueryEscape(options.CommitOID)
+		}
 		response, err := c.rest.RequestWithContext(ctx, http.MethodGet, endpoint, nil)
 		if err != nil {
 			return nil, err
@@ -202,10 +229,38 @@ func (c *client) ListArtifacts(ctx context.Context, repo repository.Repository, 
 			return nil, err
 		}
 		artifacts = append(artifacts, batch...)
+		if options.Limit > 0 && len(artifacts) >= options.Limit {
+			return artifacts[:options.Limit], nil
+		}
 		if !strings.Contains(response.Header.Get("Link"), `rel="next"`) {
 			return artifacts, nil
 		}
 	}
+}
+
+func (c *client) CurrentUser(ctx context.Context) (Actor, error) {
+	var actor Actor
+	if err := c.rest.DoWithContext(ctx, http.MethodGet, "user", nil, &actor); err != nil {
+		return Actor{}, fmt.Errorf("could not identify the authenticated artifact owner: %w", err)
+	}
+	if actor.ID < 1 {
+		return Actor{}, errors.New("the server returned no authenticated user identity")
+	}
+	return actor, nil
+}
+
+func (c *client) DeleteArtifact(ctx context.Context, repo repository.Repository, number int, name string) error {
+	endpoint := fmt.Sprintf("repos/%s/%s/pulls/%d/artifacts/%s", escape(repo.Owner), escape(repo.Name), number, escape(name))
+	response, err := c.rest.RequestWithContext(ctx, http.MethodDelete, endpoint, nil)
+	if err != nil {
+		return err
+	}
+	defer response.Body.Close()
+	io.Copy(io.Discard, response.Body)
+	if response.StatusCode != http.StatusNoContent {
+		return fmt.Errorf("artifact deletion returned unexpected HTTP status %d", response.StatusCode)
+	}
+	return nil
 }
 
 func verifyArtifact(artifact Artifact, name, body, commitOID string) error {

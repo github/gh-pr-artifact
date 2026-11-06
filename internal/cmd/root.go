@@ -4,6 +4,7 @@ import (
 	"io"
 	"os"
 
+	"github.com/cli/go-gh/v2/pkg/prompter"
 	"github.com/cli/go-gh/v2/pkg/repository"
 	"github.com/cli/go-gh/v2/pkg/term"
 	"github.com/github/gh-pr-artifact/internal/api"
@@ -23,6 +24,9 @@ type Dependencies struct {
 	Out           io.Writer
 	ErrOut        io.Writer
 	IsStdoutTTY   func() bool
+	TerminalWidth func() (int, error)
+	CanPrompt     func() bool
+	Confirm       func(string, bool) (bool, error)
 	CurrentRepo   func() (repository.Repository, error)
 	ClientFactory api.Factory
 }
@@ -30,10 +34,16 @@ type Dependencies struct {
 // MainDependencies returns production dependencies.
 func MainDependencies() Dependencies {
 	return Dependencies{
-		In:            os.Stdin,
-		Out:           os.Stdout,
-		ErrOut:        os.Stderr,
-		IsStdoutTTY:   func() bool { return term.IsTerminal(os.Stdout) },
+		In:          os.Stdin,
+		Out:         os.Stdout,
+		ErrOut:      os.Stderr,
+		IsStdoutTTY: func() bool { return term.IsTerminal(os.Stdout) },
+		TerminalWidth: func() (int, error) {
+			width, _, err := term.FromEnv().Size()
+			return width, err
+		},
+		CanPrompt:     func() bool { return term.IsTerminal(os.Stdin) && term.IsTerminal(os.Stdout) },
+		Confirm:       prompter.New(os.Stdin, os.Stdout, os.Stderr).Confirm,
 		CurrentRepo:   repository.Current,
 		ClientFactory: api.NewClient,
 	}
@@ -43,12 +53,15 @@ func MainDependencies() Dependencies {
 func NewRootCmd(deps Dependencies, version string) *cobra.Command {
 	command := &cobra.Command{
 		Use:           "pr-artifact",
-		Short:         "Create, replace, or list pull request artifacts",
+		Short:         "Manage Markdown pull request artifacts",
 		SilenceErrors: true,
 		SilenceUsage:  true,
 		Version:       version,
 	}
-	command.AddCommand(NewUpsertCmd(deps, nil))
+	command.AddCommand(NewCreateCmd(deps))
+	command.AddCommand(NewEditCmd(deps))
+	command.AddCommand(NewViewCmd(deps))
+	command.AddCommand(NewDeleteCmd(deps))
 	command.AddCommand(NewListCmd(deps, nil))
 	return command
 }

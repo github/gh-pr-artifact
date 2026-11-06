@@ -14,13 +14,13 @@ import (
 	"github.com/github/gh-pr-artifact/internal/attachments"
 )
 
-func TestUpsertTextOnlyDefaultsToPullHead(t *testing.T) {
+func TestCreateTextOnlyDefaultsToPullHead(t *testing.T) {
 	var out bytes.Buffer
 	fake := &fakeClient{
 		resolved: api.PullRequest{Number: 12, RepositoryID: 99, HeadOID: strings.Repeat("a", 40)},
 		artifact: api.Artifact{ID: 42, Number: 7, Name: "report", Body: "hello", CommitOID: strings.Repeat("a", 40)},
 	}
-	command := NewUpsertCmd(testDependencies(&out, fake), nil)
+	command := NewCreateCmd(testDependencies(&out, fake))
 	command.SetArgs([]string{"12", "--repo", "github.com/octo/project", "--name", "report", "--body", "hello"})
 
 	if err := command.Execute(); err != nil {
@@ -32,12 +32,12 @@ func TestUpsertTextOnlyDefaultsToPullHead(t *testing.T) {
 	if fake.uploads != 0 {
 		t.Fatalf("unexpected uploads: %d", fake.uploads)
 	}
-	if got, want := out.String(), "saved\t7\treport\t\t\n"; got != want {
+	if got, want := out.String(), "created\t7\treport\t\t\n"; got != want {
 		t.Fatalf("output %q, want %q", got, want)
 	}
 }
 
-func TestUpsertPublishesSuccessfulUploadsAfterLaterFailure(t *testing.T) {
+func TestCreatePublishesSuccessfulUploadsAfterLaterFailure(t *testing.T) {
 	t.Chdir(t.TempDir())
 	for _, path := range []string{"before.png", "after.png"} {
 		if err := os.WriteFile(path, []byte(path), 0o600); err != nil {
@@ -56,7 +56,7 @@ func TestUpsertPublishesSuccessfulUploadsAfterLaterFailure(t *testing.T) {
 			return "https://github.com/user-attachments/assets/before", nil
 		},
 	}
-	command := NewUpsertCmd(testDependencies(&out, fake), nil)
+	command := NewCreateCmd(testDependencies(&out, fake))
 	command.SetArgs([]string{
 		"12", "--repo", "github.com/octo/project",
 		"--name", "report", "--body", "Results",
@@ -75,12 +75,12 @@ func TestUpsertPublishesSuccessfulUploadsAfterLaterFailure(t *testing.T) {
 	if fake.uploads != 2 || fake.puts != 1 {
 		t.Fatalf("uploads=%d puts=%d", fake.uploads, fake.puts)
 	}
-	if got := out.String(); !strings.HasPrefix(got, "saved\t7\treport\t\tupload denied") {
+	if got := out.String(); !strings.HasPrefix(got, "created\t7\treport\t\tupload denied") {
 		t.Fatalf("unexpected output: %q", got)
 	}
 }
 
-func TestUpsertDoesNotPublishWhenFirstUploadFails(t *testing.T) {
+func TestCreateDoesNotPublishWhenFirstUploadFails(t *testing.T) {
 	t.Chdir(t.TempDir())
 	if err := os.WriteFile("shot.png", []byte("bytes"), 0o600); err != nil {
 		t.Fatal(err)
@@ -93,7 +93,7 @@ func TestUpsertDoesNotPublishWhenFirstUploadFails(t *testing.T) {
 			return "", errors.New("upload disabled")
 		},
 	}
-	command := NewUpsertCmd(testDependencies(&out, fake), nil)
+	command := NewCreateCmd(testDependencies(&out, fake))
 	command.SetArgs([]string{
 		"12", "--repo", "github.com/octo/project",
 		"--name", "report", "--body", "Results", "--attach", "shot.png",
@@ -111,14 +111,14 @@ func TestUpsertDoesNotPublishWhenFirstUploadFails(t *testing.T) {
 	}
 }
 
-func TestUpsertValidatesBeforeCreatingClient(t *testing.T) {
+func TestCreateValidatesBeforeCreatingClient(t *testing.T) {
 	clientCreated := false
 	deps := testDependencies(io.Discard, &fakeClient{})
 	deps.ClientFactory = func(string) (api.Client, error) {
 		clientCreated = true
 		return &fakeClient{}, nil
 	}
-	command := NewUpsertCmd(deps, nil)
+	command := NewCreateCmd(deps)
 	command.SetArgs([]string{"12", "--repo", "github.com/octo/project", "--name", "bad/name", "--body", "hello"})
 
 	err := command.Execute()
@@ -131,13 +131,21 @@ func TestUpsertValidatesBeforeCreatingClient(t *testing.T) {
 }
 
 type fakeClient struct {
-	resolved   api.PullRequest
-	artifact   api.Artifact
-	artifacts  []api.Artifact
-	listErr    error
-	listRepo   repository.Repository
-	listNumber int
-	upload     func(attachments.UserAsset) (string, error)
+	resolved    api.PullRequest
+	artifact    api.Artifact
+	artifacts   []api.Artifact
+	listErr     error
+	listRepo    repository.Repository
+	listNumber  int
+	listOptions api.ListOptions
+	user        api.Actor
+	userErr     error
+	putErr      error
+	putUpdated  bool
+	written     []api.Artifact
+	deleted     []string
+	deleteErr   error
+	upload      func(attachments.UserAsset) (string, error)
 
 	uploads   int
 	puts      int
@@ -149,10 +157,26 @@ func (f *fakeClient) ResolvePullRequest(context.Context, repository.Repository, 
 	return f.resolved, nil
 }
 
-func (f *fakeClient) ListArtifacts(_ context.Context, repo repository.Repository, number int) ([]api.Artifact, error) {
+func (f *fakeClient) ListArtifacts(_ context.Context, repo repository.Repository, number int, options api.ListOptions) ([]api.Artifact, error) {
 	f.listRepo = repo
 	f.listNumber = number
+	f.listOptions = options
 	return f.artifacts, f.listErr
+}
+
+func (f *fakeClient) CurrentUser(context.Context) (api.Actor, error) {
+	if f.userErr != nil {
+		return api.Actor{}, f.userErr
+	}
+	if f.user.ID == 0 {
+		return api.Actor{ID: 1, Login: "octo"}, nil
+	}
+	return f.user, nil
+}
+
+func (f *fakeClient) DeleteArtifact(_ context.Context, _ repository.Repository, _ int, name string) error {
+	f.deleted = append(f.deleted, name)
+	return f.deleteErr
 }
 
 func (f *fakeClient) UploadAttachment(_ context.Context, _ repository.Repository, _ api.PullRequest, asset attachments.UserAsset) (string, error) {
@@ -164,6 +188,9 @@ func (f *fakeClient) PutArtifact(_ context.Context, _ repository.Repository, _ a
 	f.puts++
 	f.putBody = body
 	f.putCommit = commit
+	if f.putErr != nil {
+		return api.Artifact{}, f.putErr
+	}
 	artifact := f.artifact
 	artifact.Name = name
 	artifact.Body = body
@@ -172,8 +199,10 @@ func (f *fakeClient) PutArtifact(_ context.Context, _ repository.Repository, _ a
 		artifact.ID = 42
 	}
 	if artifact.Number == 0 {
-		artifact.Number = 7
+		artifact.Number = f.puts + 6
 	}
+	artifact.Created = !f.putUpdated
+	f.written = append(f.written, artifact)
 	return artifact, nil
 }
 

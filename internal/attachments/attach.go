@@ -29,7 +29,12 @@ func NewUploader(upload UploadFunc) *Uploader {
 
 // Validate checks whether md can safely reference assets before any upload.
 func Validate(md, markdownDir string, assets []UserAsset) error {
-	_, err := newAttachableDocuments([]Document{{Markdown: md, Dir: markdownDir}}, assets)
+	return ValidateDocuments([]Document{{Markdown: md, Dir: markdownDir}}, assets)
+}
+
+// ValidateDocuments checks all references before any remote work.
+func ValidateDocuments(docs []Document, assets []UserAsset) error {
+	_, err := newAttachableDocuments(docs, assets)
 	return err
 }
 
