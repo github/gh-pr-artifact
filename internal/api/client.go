@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -29,6 +30,7 @@ type PullRequest struct {
 type Artifact struct {
 	ID        int64      `json:"id"`
 	Number    int        `json:"number"`
+	Type      string     `json:"type"`
 	Name      string     `json:"name"`
 	Body      string     `json:"body"`
 	CommitOID string     `json:"commit_oid"`
@@ -44,6 +46,11 @@ type Actor struct {
 	Login string `json:"login"`
 }
 
+const (
+	ArtifactTypeGeneric      = "generic"
+	ArtifactTypeEmbeddedHTML = "embedded_html"
+)
+
 // ListOptions selects retained versions and bounds pagination.
 type ListOptions struct {
 	CommitOID string
@@ -54,7 +61,7 @@ type ListOptions struct {
 type Client interface {
 	ResolvePullRequest(context.Context, repository.Repository, int) (PullRequest, error)
 	UploadAttachment(context.Context, repository.Repository, PullRequest, attachments.UserAsset) (string, error)
-	PutArtifact(context.Context, repository.Repository, PullRequest, string, string, string) (Artifact, error)
+	PutArtifact(context.Context, repository.Repository, PullRequest, string, string, string, string) (Artifact, error)
 	ListArtifacts(context.Context, repository.Repository, int, ListOptions) ([]Artifact, error)
 	CurrentUser(context.Context) (Actor, error)
 	DeleteArtifact(context.Context, repository.Repository, int, string) error
@@ -119,11 +126,22 @@ func (c *client) ResolvePullRequest(ctx context.Context, repo repository.Reposit
 }
 
 func (c *client) UploadAttachment(ctx context.Context, repo repository.Repository, pull PullRequest, asset attachments.UserAsset) (string, error) {
+	var uploadToken string
+	if os.Getenv("GITHUB_ACTIONS") == "true" && strings.EqualFold(repo.Host, "github.com") {
+		var err error
+		uploadToken, err = c.reserveAttachmentUpload(ctx, pull, asset)
+		if err != nil {
+			return "", fmt.Errorf("failed to reserve %s for upload: %w", asset.Path(), err)
+		}
+	}
 	uploadURL := nativeUploadURL(repo.Host)
 	query := uploadURL.Query()
 	query.Set("name", asset.Name())
 	query.Set("content_type", asset.ContentType())
 	query.Set("repository_id", strconv.FormatInt(pull.RepositoryID, 10))
+	if uploadToken != "" {
+		query.Set("upload_token", uploadToken)
+	}
 	uploadURL.RawQuery = query.Encode()
 
 	open := asset.Open
@@ -148,9 +166,13 @@ func (c *client) UploadAttachment(ctx context.Context, repo repository.Repositor
 	}
 	defer response.Body.Close()
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
-		if response.StatusCode == http.StatusNotFound {
+		if response.StatusCode == http.StatusNotFound && uploadToken == "" {
 			io.Copy(io.Discard, response.Body)
 			return "", fmt.Errorf("could not upload %s: attaching files requires write access to the repository", asset.Path())
+		}
+		if uploadToken != "" {
+			io.Copy(io.Discard, response.Body)
+			return "", fmt.Errorf("failed to upload %s: attachment upload returned unexpected HTTP status %d", asset.Path(), response.StatusCode)
 		}
 		return "", fmt.Errorf("failed to upload %s: %w", asset.Path(), ghapi.HandleHTTPError(response))
 	}
@@ -167,11 +189,44 @@ func (c *client) UploadAttachment(ctx context.Context, repo repository.Repositor
 	return uploaded.URL, nil
 }
 
-func (c *client) PutArtifact(ctx context.Context, repo repository.Repository, pull PullRequest, name, body, commitOID string) (Artifact, error) {
+func (c *client) reserveAttachmentUpload(ctx context.Context, pull PullRequest, asset attachments.UserAsset) (string, error) {
+	endpoint := fmt.Sprintf("repositories/%d/pulls/%d/artifacts/attachment-uploads", pull.RepositoryID, pull.Number)
+	payload, err := json.Marshal(struct {
+		Name        string `json:"name"`
+		Size        int64  `json:"size"`
+		ContentType string `json:"content_type"`
+	}{Name: asset.Name(), Size: asset.Size(), ContentType: asset.ContentType()})
+	if err != nil {
+		return "", err
+	}
+	response, err := c.rest.RequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(payload))
+	if err != nil {
+		return "", err
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusCreated {
+		return "", fmt.Errorf("attachment upload reservation returned unexpected HTTP status %d", response.StatusCode)
+	}
+	var grant struct {
+		UploadToken string `json:"upload_token"`
+		AssetGUID   string `json:"asset_guid"`
+		ExpiresAt   string `json:"expires_at"`
+	}
+	if err := json.NewDecoder(response.Body).Decode(&grant); err != nil {
+		return "", err
+	}
+	if grant.UploadToken == "" || grant.AssetGUID == "" || grant.ExpiresAt == "" {
+		return "", errors.New("the server returned an incomplete attachment upload grant")
+	}
+	return grant.UploadToken, nil
+}
+
+func (c *client) PutArtifact(ctx context.Context, repo repository.Repository, pull PullRequest, name, body, commitOID, artifactType string) (Artifact, error) {
 	payload, err := json.Marshal(struct {
 		Body      string `json:"body"`
 		CommitOID string `json:"commit_oid,omitempty"`
-	}{Body: body, CommitOID: commitOID})
+		Type      string `json:"type"`
+	}{Body: body, CommitOID: commitOID, Type: artifactType})
 	if err != nil {
 		return Artifact{}, err
 	}
@@ -179,24 +234,61 @@ func (c *client) PutArtifact(ctx context.Context, repo repository.Repository, pu
 		"repos/%s/%s/pulls/%d/artifacts/%s",
 		escape(repo.Owner), escape(repo.Name), pull.Number, escape(name),
 	)
-	response, err := c.rest.RequestWithContext(ctx, http.MethodPut, endpoint, bytes.NewReader(payload))
-	if err != nil {
-		return Artifact{}, err
+	for attempt := 0; ; attempt++ {
+		response, err := c.rest.RequestWithContext(ctx, http.MethodPut, endpoint, bytes.NewReader(payload))
+		if err != nil {
+			var httpErr *ghapi.HTTPError
+			if errors.As(err, &httpErr) && httpErr.StatusCode == http.StatusServiceUnavailable && attempt < 2 {
+				if err := waitForRetry(ctx, retryDelay(httpErr.Headers.Get("Retry-After"), attempt)); err != nil {
+					return Artifact{}, err
+				}
+				continue
+			}
+			return Artifact{}, err
+		}
+		defer response.Body.Close()
+		if response.StatusCode != http.StatusOK && response.StatusCode != http.StatusCreated {
+			io.Copy(io.Discard, response.Body)
+			return Artifact{}, fmt.Errorf("artifact upsert returned unexpected HTTP status %d", response.StatusCode)
+		}
+		var artifact Artifact
+		if err := json.NewDecoder(response.Body).Decode(&artifact); err != nil {
+			return Artifact{}, err
+		}
+		if artifact.Type == "" {
+			artifact.Type = ArtifactTypeGeneric
+		}
+		if err := verifyArtifact(artifact, name, body, commitOID, artifactType); err != nil {
+			return Artifact{}, err
+		}
+		artifact.Created = response.StatusCode == http.StatusCreated
+		return artifact, nil
 	}
-	defer response.Body.Close()
-	if response.StatusCode != http.StatusOK && response.StatusCode != http.StatusCreated {
-		io.Copy(io.Discard, response.Body)
-		return Artifact{}, fmt.Errorf("artifact upsert returned unexpected HTTP status %d", response.StatusCode)
+}
+
+func retryDelay(value string, attempt int) time.Duration {
+	const maxDelay = 5 * time.Second
+	if seconds, err := strconv.Atoi(value); err == nil && seconds >= 0 {
+		if seconds >= int(maxDelay/time.Second) {
+			return maxDelay
+		}
+		return time.Duration(seconds) * time.Second
 	}
-	var artifact Artifact
-	if err := json.NewDecoder(response.Body).Decode(&artifact); err != nil {
-		return Artifact{}, err
+	if at, err := http.ParseTime(value); err == nil {
+		return min(max(time.Until(at), 0), maxDelay)
 	}
-	if err := verifyArtifact(artifact, name, body, commitOID); err != nil {
-		return Artifact{}, err
+	return 250 * time.Millisecond * time.Duration(1<<attempt)
+}
+
+func waitForRetry(ctx context.Context, delay time.Duration) error {
+	timer := time.NewTimer(delay)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return nil
 	}
-	artifact.Created = response.StatusCode == http.StatusCreated
-	return artifact, nil
 }
 
 func (c *client) ListArtifacts(ctx context.Context, repo repository.Repository, number int, options ListOptions) ([]Artifact, error) {
@@ -227,6 +319,11 @@ func (c *client) ListArtifacts(ctx context.Context, repo repository.Repository, 
 		response.Body.Close()
 		if err != nil {
 			return nil, err
+		}
+		for i := range batch {
+			if batch[i].Type == "" {
+				batch[i].Type = ArtifactTypeGeneric
+			}
 		}
 		artifacts = append(artifacts, batch...)
 		if options.Limit > 0 && len(artifacts) >= options.Limit {
@@ -263,7 +360,7 @@ func (c *client) DeleteArtifact(ctx context.Context, repo repository.Repository,
 	return nil
 }
 
-func verifyArtifact(artifact Artifact, name, body, commitOID string) error {
+func verifyArtifact(artifact Artifact, name, body, commitOID, artifactType string) error {
 	if artifact.ID < 1 || artifact.Number < 1 {
 		return errors.New("the server returned no artifact identity")
 	}
@@ -275,6 +372,9 @@ func verifyArtifact(artifact Artifact, name, body, commitOID string) error {
 	}
 	if artifact.CommitOID != commitOID {
 		return fmt.Errorf("the server returned commit OID %q instead of %q", artifact.CommitOID, commitOID)
+	}
+	if artifact.Type != artifactType {
+		return fmt.Errorf("the server returned artifact type %q instead of %q", artifact.Type, artifactType)
 	}
 	return nil
 }

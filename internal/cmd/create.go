@@ -15,12 +15,12 @@ import (
 
 // NewCreateCmd builds the create command.
 func NewCreateCmd(deps Dependencies) *cobra.Command {
-	var repo, name, body, bodyFile, commit string
+	var repo, name, body, bodyFile, commit, artifactType string
 	command := &cobra.Command{
 		Use:     "create <pull-request-number-or-url> [<file>[#<name>]]...",
 		Aliases: []string{"new"},
-		Short:   "Create Markdown pull request artifacts",
-		Long:    "Create Markdown artifacts from files or a single --body/--body-file. Names are unique per creator. Use edit to update an existing artifact.",
+		Short:   "Create pull request artifacts",
+		Long:    "Create generic Markdown artifacts or embedded HTML artifacts from files or a single --body/--body-file. Names are unique per creator. Use edit to update an existing artifact.",
 		Args:    cobra.MinimumNArgs(1),
 	}
 	command.Flags().StringVarP(&repo, "repo", "R", "", "Select another repository using the `[HOST/]OWNER/REPO` format")
@@ -28,6 +28,7 @@ func NewCreateCmd(deps Dependencies) *cobra.Command {
 	command.Flags().StringVarP(&body, "body", "b", "", "Content for a single Markdown document")
 	command.Flags().StringVarP(&bodyFile, "body-file", "F", "", "Read a single document from `file` (use \"-\" for standard input)")
 	command.Flags().StringVar(&commit, "commit", "", "Associate with a full commit `OID` (defaults to the PR head; an explicit empty value is unassociated)")
+	command.Flags().StringVar(&artifactType, "type", api.ArtifactTypeGeneric, "Artifact type: `generic` or `embedded_html`")
 	attachFlag := attachments.AddFlag(command)
 	command.RunE = func(command *cobra.Command, args []string) error {
 		bodySet, fileSet := command.Flags().Changed("body"), command.Flags().Changed("body-file")
@@ -47,6 +48,9 @@ func NewCreateCmd(deps Dependencies) *cobra.Command {
 			if err := validateName(name); err != nil {
 				return err
 			}
+		}
+		if artifactType != api.ArtifactTypeGeneric && artifactType != api.ArtifactTypeEmbeddedHTML {
+			return fmt.Errorf("invalid artifact type %q: choose %q or %q", artifactType, api.ArtifactTypeGeneric, api.ArtifactTypeEmbeddedHTML)
 		}
 		if err := validateCommit(commit, false); err != nil {
 			return err
@@ -90,8 +94,13 @@ func NewCreateCmd(deps Dependencies) *cobra.Command {
 		if err != nil {
 			return err
 		}
-		if err := attachments.ValidateDocuments(attachmentDocuments(docs), assets); err != nil {
-			return err
+		if artifactType == api.ArtifactTypeEmbeddedHTML && len(assets) > 0 {
+			return errors.New("attachments are not supported for embedded HTML artifacts")
+		}
+		if artifactType != api.ArtifactTypeEmbeddedHTML {
+			if err := attachments.ValidateDocuments(attachmentDocuments(docs), assets); err != nil {
+				return err
+			}
 		}
 		pull, err := target.Resolve(args[0], repo, deps.CurrentRepo)
 		if err != nil {
@@ -126,6 +135,7 @@ func NewCreateCmd(deps Dependencies) *cobra.Command {
 		}
 		for i := range docs {
 			docs[i].CommitOID = commit
+			docs[i].Type = artifactType
 		}
 		return writeDocuments(command.Context(), deps, client, pull.Repository, resolved, docs, assets, "created")
 	}

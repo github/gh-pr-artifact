@@ -21,7 +21,7 @@ func writableClient() *fakeClient {
 }
 
 func ownArtifact(number int, name string) api.Artifact {
-	return api.Artifact{ID: int64(number), Number: number, Name: name, Body: "old body", CommitOID: strings.Repeat("b", 40), Creator: &api.Actor{ID: 1, Login: "octo"}}
+	return api.Artifact{ID: int64(number), Number: number, Type: api.ArtifactTypeGeneric, Name: name, Body: "old body", CommitOID: strings.Repeat("b", 40), Creator: &api.Actor{ID: 1, Login: "octo"}}
 }
 
 func TestCreateFiles(t *testing.T) {
@@ -158,6 +158,7 @@ func TestEdit(t *testing.T) {
 	if err := os.WriteFile("shot.png", []byte("image"), 0o600); err != nil {
 		t.Fatal(err)
 	}
+
 	for _, tt := range []struct {
 		name   string
 		flags  []string
@@ -189,6 +190,23 @@ func TestEdit(t *testing.T) {
 				t.Fatalf("output=%q lookup=%#v", out.String(), client.listOptions)
 			}
 		})
+	}
+}
+
+func TestEditPreservesEmbeddedHTMLType(t *testing.T) {
+	var out bytes.Buffer
+	client := writableClient()
+	existing := ownArtifact(7, "html-report")
+	existing.Type = api.ArtifactTypeEmbeddedHTML
+	existing.Body = "<h1>Old</h1>"
+	client.artifacts = []api.Artifact{existing}
+	command := NewEditCmd(testDependencies(&out, client))
+	command.SetArgs([]string{"12", "7", "--body", "<h1>Updated</h1>"})
+	if err := command.Execute(); err != nil {
+		t.Fatal(err)
+	}
+	if len(client.written) != 1 || client.written[0].Type != api.ArtifactTypeEmbeddedHTML || client.putBody != "<h1>Updated</h1>" {
+		t.Fatalf("unexpected update: %#v", client.written)
 	}
 }
 
@@ -259,7 +277,7 @@ func TestView(t *testing.T) {
 		flags []string
 		want  string
 	}{
-		{name: "raw", want: "name:\treport\nnumber:\t7\ncommit:\t" + strings.Repeat("b", 40) + "\ncreator:\tocto\ncreated:\t2026-11-05T19:00:00Z\nupdated:\t2026-11-05T19:00:00Z\n--\nold body\n"},
+		{name: "raw", want: "name:\treport\nnumber:\t7\ntype:\tgeneric\ncommit:\t" + strings.Repeat("b", 40) + "\ncreator:\tocto\ncreated:\t2026-11-05T19:00:00Z\nupdated:\t2026-11-05T19:00:00Z\n--\nold body\n"},
 		{name: "JSON", flags: []string{"--json", "number,name"}, want: "{\"name\":\"report\",\"number\":7}\n"},
 		{name: "jq", flags: []string{"--json", "body", "--jq", ".body"}, want: "old body\n"},
 		{name: "template", flags: []string{"--json", "number,name", "--template", "{{.number}} {{.name}}\n"}, want: "7 report\n"},
@@ -384,6 +402,7 @@ func TestCommandValidationBeforeRemoteWork(t *testing.T) {
 		{"create", "12"},
 		{"create", "12", "--body", "body"},
 		{"create", "12", "--name", "report", "--body", "body", "--body-file", "-"},
+		{"create", "12", "--type", "unsupported", "--name", "report", "--body", "body"},
 		{"create", "12", "one.md", "two.md", "--name", "report"},
 		{"edit", "12", "7"},
 		{"edit", "12", "bad", "--body", "body"},

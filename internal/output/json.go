@@ -14,7 +14,7 @@ import (
 	"github.com/github/gh-pr-artifact/internal/api"
 )
 
-var artifactFields = []string{"body", "commitOid", "createdAt", "creator", "id", "name", "number", "updatedAt"}
+var artifactFields = []string{"body", "commitOid", "createdAt", "creator", "id", "name", "number", "type", "updatedAt"}
 
 // JSONOptions selects fields and optional gh-compatible output formatting.
 type JSONOptions struct {
@@ -56,7 +56,7 @@ func (o JSONOptions) Write(p Printer, artifacts []api.Artifact, single bool) err
 		}
 		all := map[string]any{
 			"id": artifact.ID, "number": artifact.Number, "name": artifact.Name,
-			"body": artifact.Body, "commitOid": commit, "creator": artifact.Creator,
+			"body": artifact.Body, "commitOid": commit, "creator": artifact.Creator, "type": artifact.Type,
 			"createdAt": artifact.CreatedAt, "updatedAt": artifact.UpdatedAt,
 		}
 		selected := make(map[string]any, len(o.Fields))

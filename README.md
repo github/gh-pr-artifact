@@ -1,8 +1,8 @@
 # gh-pr-artifact
 
 `gh-pr-artifact` is a standalone GitHub CLI extension for creating, editing,
-viewing, listing, and deleting Markdown pull request artifacts, including native
-image and video attachments.
+viewing, listing, and deleting generic Markdown and embedded HTML pull request
+artifacts, including native image and video attachments for Markdown artifacts.
 
 For agent instructions, see the [gh-pr-artifact skill](.github/skills/gh-pr-artifact/SKILL.md).
 
@@ -29,6 +29,9 @@ gh pr-artifact create 123 -R OWNER/REPO report.md 'plan.md#Implementation plan'
 gh pr-artifact create 123 -R OWNER/REPO --name test-results --body 'All tests passed.'
 cat report.md | gh pr-artifact create 123 -R OWNER/REPO --name test-results --body-file -
 
+# Create an embedded HTML artifact from a source file.
+gh pr-artifact create 123 -R OWNER/REPO --name coverage --type embedded_html --body-file coverage.html
+
 # Replace artifact 7's body, or append attachments to its existing body.
 gh pr-artifact edit 123 7 -R OWNER/REPO --body-file report.md
 gh pr-artifact edit 123 7 -R OWNER/REPO --attach screenshot.png
@@ -48,6 +51,10 @@ all commits and refuses to replace it. Use `edit` with the artifact number from
 with a full 40- or 64-character lowercase hexadecimal OID to change the association.
 For either write command, `--commit ''` writes an unassociated version, which
 remains eligible for the default list after new commits.
+Artifacts default to `generic`. `create --type embedded_html` publishes HTML source;
+the API keeps the type immutable, so `edit` preserves the existing type automatically.
+The CLI displays HTML source as text and does not render it. Attachments are supported
+only for generic Markdown artifacts.
 
 ## Listing artifacts
 
@@ -80,13 +87,13 @@ gh pr-artifact delete 123 7 8 -R OWNER/REPO --yes
 ```
 
 `view` shows metadata and rendered Markdown in a terminal, or fixed metadata
-lines followed by `--` and raw Markdown when piped. It defaults to the newest
-retained version regardless of commit; `--commit current` or a full OID selects
-versions the same way as `list`.
+lines followed by `--` and the raw body when piped. Embedded HTML is shown as
+source text in a terminal. It defaults to the newest retained version regardless
+of commit; `--commit current` or a full OID selects versions the same way as `list`.
 
 Both `list` and `view` support `--json`, `--jq`, and `--template`. Available JSON
-fields are `body`, `commitOid`, `createdAt`, `creator`, `id`, `name`, `number`, and
-`updatedAt`. `list` emits an array; `view` emits one object.
+fields are `body`, `commitOid`, `createdAt`, `creator`, `id`, `name`, `number`,
+`type`, and `updatedAt`. `list` emits an array; `view` emits one object.
 
 `delete` requires confirmation in a terminal and `--yes` when prompting is
 unavailable. Deleted artifacts cannot be restored. Successful piped deletion is
@@ -94,9 +101,9 @@ silent; terminal confirmations and all deletion failures go to stderr.
 
 ## API differences from issue artifacts
 
-PR artifacts currently support Markdown only. The API does not expose renaming,
-edit history, version restoration, or artifact page URLs. `edit` and `delete` can
-only target your own named artifacts and refuse ambiguous names. Write commands
+PR artifacts support `generic` Markdown and `embedded_html` source. The API does
+not expose renaming, edit history, version restoration, or artifact page URLs.
+`edit` and `delete` can only target your own named artifacts and refuse ambiguous names. Write commands
 require credentials that can identify the authenticated user through `GET /user`.
 
 The backend saves and deletes by name, so existence checks and number-to-name
@@ -160,10 +167,11 @@ URLs and do not accept alt text.
 
 Attachments use the same repository-scoped user-attachment upload endpoint as
 GitHub CLI issue and pull request commands. Uploads require write access to the
-target repository.
-
-The backend authorization exception for Actions installation credentials is
-intentionally out of scope for this repository and remains deferred.
+target repository. In GitHub Actions on github.com, the extension uses the
+PR-artifact upload-grant flow automatically; the feature must be enabled and the
+workflow token needs `contents: write` and `pull-requests: write`. Enterprise
+Server uploads remain unsupported. A 503 from the artifact save is retried up to
+twice, respecting `Retry-After` for up to five seconds per retry.
 
 ## Installation
 

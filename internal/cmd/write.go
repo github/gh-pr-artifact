@@ -23,8 +23,8 @@ var (
 )
 
 type document struct {
-	Name, Body, BodyDir, Source, CommitOID string
-	Number                                 int
+	Name, Body, BodyDir, Source, CommitOID, Type string
+	Number                                       int
 }
 
 func attachmentDocuments(docs []document) []attachments.Document {
@@ -39,7 +39,21 @@ func writeDocuments(ctx context.Context, deps Dependencies, client api.Client, r
 	uploader := attachments.NewUploader(func(ctx context.Context, asset attachments.UserAsset) (string, error) {
 		return client.UploadAttachment(ctx, repo, pull, asset)
 	})
-	results, err := uploader.UploadAndAttachDocuments(ctx, attachmentDocuments(docs), assets)
+	for _, doc := range docs {
+		if doc.Type == api.ArtifactTypeEmbeddedHTML && len(assets) > 0 {
+			return errors.New("attachments are not supported for embedded HTML artifacts")
+		}
+	}
+	var results []attachments.DocumentResult
+	var err error
+	if len(assets) == 0 && len(docs) > 0 && docs[0].Type == api.ArtifactTypeEmbeddedHTML {
+		results = make([]attachments.DocumentResult, len(docs))
+		for i, doc := range docs {
+			results[i].Markdown = doc.Body
+		}
+	} else {
+		results, err = uploader.UploadAndAttachDocuments(ctx, attachmentDocuments(docs), assets)
+	}
 	if len(results) != len(docs) {
 		if err != nil {
 			return err
@@ -56,7 +70,7 @@ func writeDocuments(ctx context.Context, deps Dependencies, client api.Client, r
 			failed = true
 			continue
 		}
-		artifact, saveErr := client.PutArtifact(ctx, repo, pull, doc.Name, upload.Markdown, doc.CommitOID)
+		artifact, saveErr := client.PutArtifact(ctx, repo, pull, doc.Name, upload.Markdown, doc.CommitOID, doc.Type)
 		if saveErr == nil && doc.Number > 0 && artifact.Number != doc.Number {
 			saveErr = fmt.Errorf("the server saved artifact %d instead of %d; the artifact may have changed concurrently", artifact.Number, doc.Number)
 		}

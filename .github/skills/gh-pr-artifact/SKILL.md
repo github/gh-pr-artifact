@@ -1,12 +1,12 @@
 ---
 name: gh-pr-artifact
-description: Create, edit, view, list, or delete Markdown pull request artifacts using the gh-pr-artifact GitHub CLI extension, optionally uploading local screenshots, images, or videos when publishing. Use for managing PR reports, visual comparisons, or recordings, not Actions workflow artifacts, PR comments, or PR descriptions.
+description: Create, edit, view, list, or delete generic Markdown and embedded HTML pull request artifacts using the gh-pr-artifact GitHub CLI extension, optionally uploading local screenshots, images, or videos for Markdown artifacts. Use for managing PR reports, visual comparisons, or recordings, not Actions workflow artifacts, PR comments, or PR descriptions.
 ---
 
 # Manage pull request artifacts
 
 Use `gh pr-artifact list` to discover existing artifacts and
-`gh pr-artifact create` to publish a complete Markdown document under a stable
+`gh pr-artifact create` to publish a complete Markdown or embedded HTML document under a stable
 name. Use `edit` with the artifact number to replace its body or append
 attachments. `view` reads an artifact and `delete` removes it. The old `upsert`
 command is no longer available. This extension does not edit the PR description
@@ -51,12 +51,12 @@ gh pr-artifact view 123 7 --repo OWNER/REPO --json body --jq .body
 
 `view` defaults to the newest retained version regardless of commit. Use
 `--commit current` or a full OID to select versions as in `list`. Terminal output
-renders Markdown with metadata. Piped output has fixed metadata lines, a `--`
-separator, and the raw body.
+renders Markdown with metadata; embedded HTML is shown as source text. Piped output
+has fixed metadata lines, a `--` separator, and the raw body.
 
 `list` and `view` support `--json fields`, `--jq expression`, and
 `--template template`. JSON fields are `body`, `commitOid`, `createdAt`, `creator`,
-`id`, `name`, `number`, and `updatedAt`. A list is an array; a view is an object.
+`id`, `name`, `number`, `type`, and `updatedAt`. A list is an array; a view is an object.
 Read operations do not publish shared content.
 
 ## Before publishing
@@ -74,8 +74,9 @@ Read operations do not publish shared content.
    Use the target host for authentication checks. If the extension is missing,
    install it with `gh extension install github/gh-pr-artifact` when authorized.
    Attachment uploads require write access to the target repository and are
-   not supported on GitHub Enterprise Server. Do not assume an Actions
-   installation token can upload attachments.
+   not supported on GitHub Enterprise Server. In GitHub Actions on github.com,
+   uploads use the PR-artifact grant flow and require the upload feature flag plus
+   `contents: write` and `pull-requests: write` workflow permissions.
 3. Prepare the body locally and inspect all files for secrets or unintended
    content. Resolve attachment paths before running the command.
 4. Follow the user's publishing approval requirements. When confirmation is
@@ -83,7 +84,7 @@ Read operations do not publish shared content.
    approval before executing. `create` and `edit` write shared content and upload
    files; there is no dry-run mode.
 
-## Publish a Markdown report
+## Publish a Markdown or HTML report
 
 Prefer a file for multiline Markdown:
 
@@ -97,11 +98,17 @@ For short text, use `--body`:
 ```sh
 gh pr-artifact create 123 --repo OWNER/REPO \
   --name test-report --body 'Tests passed: 42. No failures.'
+
+# Publish HTML source as an embedded HTML artifact.
+gh pr-artifact create 123 --repo OWNER/REPO \
+  --name coverage --type embedded_html --body-file ./coverage.html
 ```
 
 Supply exactly one of `--body` or `--body-file`. `--body-file -` reads standard
 input. Inline bodies and stdin require `--name`. The body must be nonblank UTF-8
-text without NUL bytes.
+text without NUL bytes. Artifacts default to `generic`; `--type embedded_html`
+sets the immutable artifact type. The CLI shows HTML source as text and does not
+render it. File attachments are supported only for generic Markdown artifacts.
 
 Alternatively, pass positional files, optionally using `#<name>` per file:
 
@@ -136,8 +143,8 @@ gh pr-artifact edit 123 7 --repo OWNER/REPO --attach ./screenshots/after.png
 ```
 
 `create` refuses an existing artifact with the same name and creator, checking
-across commits. `edit` requires an existing artifact number, preserves its name
-and commit association, and replaces the complete body when a body flag is
+across commits. `edit` requires an existing artifact number, preserves its name,
+type, and commit association, and replaces the complete body when a body flag is
 supplied. With only `--attach`, it appends attachments to the current body.
 `--commit` changes the association; an empty value removes it.
 
@@ -149,9 +156,9 @@ deletions; concurrent changes can affect what a name identifies. If a create
 updates an artifact that appeared after its check, it reports `updated`
 with a warning and exits nonzero; do not retry blindly.
 
-Renaming, edit history, restoration, artifact page URLs, and non-Markdown artifact
-types are not exposed by the PR API. Do not invent URLs or emulate a rename by
-creating and deleting artifacts.
+Renaming, edit history, restoration, and artifact page URLs are not exposed by
+the PR API. Do not invent URLs or emulate a rename by creating and deleting
+artifacts.
 
 ## Delete artifacts
 
@@ -247,6 +254,10 @@ to save the body with those successful uploads. A saved artifact with an
 attachment failure keeps status `created` or `updated` with a nonempty reason and
 a nonzero exit status. Report it as partial success, not as a completed publication.
 References to failed or unattempted uploads remain unchanged.
+
+An artifact save that returns HTTP 503 is retried up to twice. If all attempts
+fail, inspect the reported error and the saved artifact before deciding whether
+to retry manually.
 
 A failed save can leave already uploaded files orphaned. Uploads cannot be
 undone through this extension, and retrying can upload the same files again.

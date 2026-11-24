@@ -18,6 +18,7 @@ import (
 )
 
 func TestUploadAttachmentUsesRepositoryScopedUserAssetEndpoint(t *testing.T) {
+	t.Setenv("GITHUB_ACTIONS", "")
 	t.Chdir(t.TempDir())
 	if err := osWriteFile("shot.png", "file bytes"); err != nil {
 		t.Fatal(err)
@@ -99,7 +100,14 @@ func TestPutArtifactRequiresExactResponse(t *testing.T) {
 		if request.URL.EscapedPath() != "/repos/octo/project/pulls/12/artifacts/visual%20report" {
 			t.Fatalf("unexpected path: %s", request.URL.EscapedPath())
 		}
-		return jsonResponse(http.StatusOK, `{"id":42,"number":7,"name":"visual report","body":"body","commit_oid":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}`), nil
+		var payload map[string]any
+		if err := json.NewDecoder(request.Body).Decode(&payload); err != nil {
+			t.Fatal(err)
+		}
+		if payload["type"] != ArtifactTypeGeneric {
+			t.Fatalf("unexpected artifact type payload: %#v", payload)
+		}
+		return jsonResponse(http.StatusOK, `{"id":42,"number":7,"type":"generic","name":"visual report","body":"body","commit_oid":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}`), nil
 	})
 
 	artifact, err := client.PutArtifact(
@@ -109,11 +117,12 @@ func TestPutArtifactRequiresExactResponse(t *testing.T) {
 		"visual report",
 		"body",
 		strings.Repeat("a", 40),
+		ArtifactTypeGeneric,
 	)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if artifact.Number != 7 {
+	if artifact.Number != 7 || artifact.Type != ArtifactTypeGeneric {
 		t.Fatalf("unexpected artifact: %#v", artifact)
 	}
 }
@@ -129,6 +138,7 @@ func TestPutArtifactRejectsUnexpectedSuccessStatus(t *testing.T) {
 		"report",
 		"body",
 		strings.Repeat("a", 40),
+		ArtifactTypeGeneric,
 	)
 	if err == nil || err.Error() != "artifact upsert returned unexpected HTTP status 202" {
 		t.Fatalf("unexpected error: %v", err)
@@ -249,14 +259,82 @@ func TestPutArtifactUnassociatedAndCreatedStatus(t *testing.T) {
 		if err := json.NewDecoder(request.Body).Decode(&payload); err != nil {
 			t.Fatal(err)
 		}
-		if _, exists := payload["commit_oid"]; exists || payload["body"] != "body" {
+		if _, exists := payload["commit_oid"]; exists || payload["body"] != "body" || payload["type"] != ArtifactTypeGeneric {
 			t.Fatalf("unexpected payload: %#v", payload)
 		}
 		return jsonResponse(http.StatusCreated, `{"id":42,"number":7,"name":"report","body":"body","commit_oid":null}`), nil
 	})
-	artifact, err := client.PutArtifact(context.Background(), repository.Repository{Host: "github.localhost", Owner: "octo", Name: "project"}, PullRequest{Number: 12}, "report", "body", "")
+	artifact, err := client.PutArtifact(context.Background(), repository.Repository{Host: "github.localhost", Owner: "octo", Name: "project"}, PullRequest{Number: 12}, "report", "body", "", ArtifactTypeGeneric)
 	if err != nil || !artifact.Created || artifact.CommitOID != "" {
 		t.Fatalf("artifact=%#v error=%v", artifact, err)
+	}
+}
+
+func TestUploadAttachmentReservesGrantInActions(t *testing.T) {
+	t.Setenv("GITHUB_ACTIONS", "true")
+	t.Chdir(t.TempDir())
+	if err := osWriteFile("shot.png", "file bytes"); err != nil {
+		t.Fatal(err)
+	}
+
+	asset := testAsset(t, "shot.png")
+	client := newTestClient(t, func(request *http.Request) (*http.Response, error) {
+		if request.URL.Host == "api.github.localhost" {
+			if request.Method != http.MethodPost || request.URL.Path != "/repositories/99/pulls/12/artifacts/attachment-uploads" {
+				t.Fatalf("unexpected reservation request: %s %s", request.Method, request.URL)
+			}
+			var payload map[string]any
+			if err := json.NewDecoder(request.Body).Decode(&payload); err != nil {
+				t.Fatal(err)
+			}
+			if payload["name"] != "shot.png" || payload["size"] != float64(10) || payload["content_type"] != "image/png" {
+				t.Fatalf("unexpected reservation payload: %#v", payload)
+			}
+			return jsonResponse(http.StatusCreated, `{"upload_token":"grant-token","asset_guid":"asset-guid","expires_at":"2026-11-24T13:00:00Z"}`), nil
+		}
+		if request.URL.Host != "uploads.github.com" || request.URL.Query().Get("upload_token") != "grant-token" || request.URL.Query().Get("repository_id") != "99" {
+			t.Fatalf("unexpected upload request: %s", request.URL)
+		}
+		return jsonResponse(http.StatusCreated, `{"url":"https://github.com/user-attachments/assets/asset-guid"}`), nil
+	})
+	got, err := client.UploadAttachment(context.Background(), repository.Repository{Host: "github.com", Owner: "octo", Name: "project"}, PullRequest{Number: 12, RepositoryID: 99}, asset)
+	if err != nil || got != "https://github.com/user-attachments/assets/asset-guid" {
+		t.Fatalf("url=%q error=%v", got, err)
+	}
+}
+
+func TestPutArtifactRetriesServiceUnavailable(t *testing.T) {
+	requests := 0
+	client := newTestClient(t, func(request *http.Request) (*http.Response, error) {
+		requests++
+		if requests == 1 {
+			response := jsonResponse(http.StatusServiceUnavailable, `{"message":"temporary failure"}`)
+			response.Header.Set("Retry-After", "0")
+			return response, nil
+		}
+		return jsonResponse(http.StatusOK, `{"id":42,"number":7,"type":"embedded_html","name":"report","body":"<h1>Hi</h1>","commit_oid":null}`), nil
+	})
+	artifact, err := client.PutArtifact(context.Background(), repository.Repository{Host: "github.localhost", Owner: "octo", Name: "project"}, PullRequest{Number: 12}, "report", "<h1>Hi</h1>", "", ArtifactTypeEmbeddedHTML)
+	if err != nil || artifact.Type != ArtifactTypeEmbeddedHTML || requests != 2 {
+		t.Fatalf("artifact=%#v error=%v requests=%d", artifact, err, requests)
+	}
+}
+func TestUploadAttachmentDoesNotExposeGrantWhenUploadFails(t *testing.T) {
+	t.Setenv("GITHUB_ACTIONS", "true")
+	t.Chdir(t.TempDir())
+	if err := osWriteFile("shot.png", "file bytes"); err != nil {
+		t.Fatal(err)
+	}
+	asset := testAsset(t, "shot.png")
+	client := newTestClient(t, func(request *http.Request) (*http.Response, error) {
+		if request.URL.Host == "api.github.localhost" {
+			return jsonResponse(http.StatusCreated, `{"upload_token":"secret-grant","asset_guid":"asset-guid","expires_at":"2026-11-24T13:00:00Z"}`), nil
+		}
+		return jsonResponse(http.StatusForbidden, `{"message":"secret-grant was rejected"}`), nil
+	})
+	_, err := client.UploadAttachment(context.Background(), repository.Repository{Host: "github.com", Owner: "octo", Name: "project"}, PullRequest{Number: 12, RepositoryID: 99}, asset)
+	if err == nil || strings.Contains(err.Error(), "secret-grant") {
+		t.Fatalf("expected a sanitized upload error, got %v", err)
 	}
 }
 

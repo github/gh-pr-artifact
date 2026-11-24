@@ -20,6 +20,7 @@ func TestCreateTextOnlyDefaultsToPullHead(t *testing.T) {
 		resolved: api.PullRequest{Number: 12, RepositoryID: 99, HeadOID: strings.Repeat("a", 40)},
 		artifact: api.Artifact{ID: 42, Number: 7, Name: "report", Body: "hello", CommitOID: strings.Repeat("a", 40)},
 	}
+
 	command := NewCreateCmd(testDependencies(&out, fake))
 	command.SetArgs([]string{"12", "--repo", "github.com/octo/project", "--name", "report", "--body", "hello"})
 
@@ -34,6 +35,19 @@ func TestCreateTextOnlyDefaultsToPullHead(t *testing.T) {
 	}
 	if got, want := out.String(), "created\t7\treport\t\t\n"; got != want {
 		t.Fatalf("output %q, want %q", got, want)
+	}
+}
+
+func TestCreateEmbeddedHTMLType(t *testing.T) {
+	var out bytes.Buffer
+	fake := &fakeClient{}
+	command := NewCreateCmd(testDependencies(&out, fake))
+	command.SetArgs([]string{"12", "--repo", "github.com/octo/project", "--name", "html-report", "--body", "<h1>Results</h1>", "--type", "embedded_html"})
+	if err := command.Execute(); err != nil {
+		t.Fatal(err)
+	}
+	if len(fake.written) != 1 || fake.written[0].Type != api.ArtifactTypeEmbeddedHTML {
+		t.Fatalf("unexpected artifact: %#v", fake.written)
 	}
 }
 
@@ -184,7 +198,7 @@ func (f *fakeClient) UploadAttachment(_ context.Context, _ repository.Repository
 	return f.upload(asset)
 }
 
-func (f *fakeClient) PutArtifact(_ context.Context, _ repository.Repository, _ api.PullRequest, name, body, commit string) (api.Artifact, error) {
+func (f *fakeClient) PutArtifact(_ context.Context, _ repository.Repository, _ api.PullRequest, name, body, commit, artifactType string) (api.Artifact, error) {
 	f.puts++
 	f.putBody = body
 	f.putCommit = commit
@@ -195,6 +209,7 @@ func (f *fakeClient) PutArtifact(_ context.Context, _ repository.Repository, _ a
 	artifact.Name = name
 	artifact.Body = body
 	artifact.CommitOID = commit
+	artifact.Type = artifactType
 	if artifact.ID == 0 {
 		artifact.ID = 42
 	}
