@@ -18,7 +18,7 @@ func NewEditCmd(deps Dependencies) *cobra.Command {
 	command := &cobra.Command{
 		Use:   "edit <pull-request-number-or-url> <artifact-number>",
 		Short: "Replace an artifact's content or append attachments",
-		Long:  "Edit one of your own artifacts by number. With only --attach, append attachments to its existing Markdown body. The name and type cannot change. The existing commit association is kept unless --commit is supplied.",
+		Long:  "Edit an artifact by number. With only --attach, append attachments to its existing Markdown body. The name and type cannot change. The existing commit association is kept unless --commit is supplied.",
 		Args:  cobra.ExactArgs(2),
 	}
 	command.Flags().StringVarP(&repo, "repo", "R", "", "Select another repository using the `[HOST/]OWNER/REPO` format")
@@ -63,22 +63,11 @@ func NewEditCmd(deps Dependencies) *cobra.Command {
 		if err != nil {
 			return err
 		}
-		owner, err := client.CurrentUser(command.Context())
-		if err != nil {
-			return err
-		}
-		artifacts, err := client.ListArtifacts(command.Context(), pull.Repository, pull.Number, api.ListOptions{CommitOID: "all"})
-		if err != nil {
-			return err
-		}
-		existing, err := ownedArtifact(artifacts, number, owner)
+		existing, err := client.GetArtifact(command.Context(), pull.Repository, pull.Number, number)
 		if err != nil {
 			return err
 		}
 		doc.Name, doc.CommitOID, doc.Type = existing.Name, existing.CommitOID, existing.Type
-		if doc.Type == "" {
-			doc.Type = api.ArtifactTypeGeneric
-		}
 		if doc.Type == api.ArtifactTypeEmbeddedHTML && len(assets) > 0 {
 			return errors.New("attachments are not supported for embedded HTML artifacts")
 		}
@@ -93,9 +82,11 @@ func NewEditCmd(deps Dependencies) *cobra.Command {
 				return err
 			}
 		}
-		resolved, err := client.ResolvePullRequest(command.Context(), pull.Repository, pull.Number)
-		if err != nil {
-			return err
+		resolved := api.PullRequest{Number: pull.Number}
+		if len(assets) > 0 {
+			if resolved, err = client.ResolvePullRequest(command.Context(), pull.Repository, pull.Number); err != nil {
+				return err
+			}
 		}
 		return writeDocuments(command.Context(), deps, client, pull.Repository, resolved, []document{doc}, assets, "updated")
 	}

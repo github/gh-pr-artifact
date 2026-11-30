@@ -70,9 +70,12 @@ func writeDocuments(ctx context.Context, deps Dependencies, client api.Client, r
 			failed = true
 			continue
 		}
-		artifact, saveErr := client.PutArtifact(ctx, repo, pull, doc.Name, upload.Markdown, doc.CommitOID, doc.Type)
-		if saveErr == nil && doc.Number > 0 && artifact.Number != doc.Number {
-			saveErr = fmt.Errorf("the server saved artifact %d instead of %d; the artifact may have changed concurrently", artifact.Number, doc.Number)
+		var artifact api.Artifact
+		var saveErr error
+		if doc.Number > 0 {
+			artifact, saveErr = client.UpdateArtifact(ctx, repo, pull.Number, doc.Number, upload.Markdown, doc.CommitOID)
+		} else {
+			artifact, saveErr = client.CreateArtifact(ctx, repo, pull.Number, doc.Name, upload.Markdown, doc.CommitOID, doc.Type)
 		}
 		if saveErr != nil {
 			p.Failure(result, "save artifact", errors.Join(upload.Err, saveErr))
@@ -81,7 +84,7 @@ func writeDocuments(ctx context.Context, deps Dependencies, client api.Client, r
 		}
 		result.Number = artifact.Number
 		if status == "created" && !artifact.Created {
-			upload.Err = errors.Join(upload.Err, errors.New("the named artifact appeared after the create check; the server updated it instead of creating it"))
+			upload.Err = errors.Join(upload.Err, fmt.Errorf("you already have an artifact named %q; the server updated it instead of creating it", doc.Name))
 			p.Partial("updated", result, repo.Owner+"/"+repo.Name, pull.Number, upload.Err)
 			failed = true
 			continue
@@ -116,26 +119,6 @@ func validateCommit(value string, allowSelectors bool) error {
 		return errors.New("`--commit` must be a full 40 or 64 character lowercase hex OID, current, or all")
 	}
 	return errors.New("`--commit` must be a full 40 or 64 character lowercase hex OID")
-}
-
-func ownedArtifact(artifacts []api.Artifact, number int, owner api.Actor) (api.Artifact, error) {
-	artifact, err := findArtifact(artifacts, number)
-	if err != nil {
-		return api.Artifact{}, err
-	}
-	if artifact.Creator == nil || artifact.Creator.ID != owner.ID {
-		return api.Artifact{}, fmt.Errorf("artifact %d is not owned by the authenticated user; the PR API only writes your own named artifacts", number)
-	}
-	matches := 0
-	for _, other := range artifacts {
-		if other.Name == artifact.Name && other.Creator != nil && other.Creator.ID == owner.ID {
-			matches++
-		}
-	}
-	if matches != 1 {
-		return api.Artifact{}, fmt.Errorf("multiple artifacts match name %q and creator; the PR API cannot safely select artifact %d", artifact.Name, number)
-	}
-	return artifact, nil
 }
 
 func findArtifact(artifacts []api.Artifact, number int) (api.Artifact, error) {

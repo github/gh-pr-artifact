@@ -43,9 +43,10 @@ positional files. Inline bodies and stdin require `--name`. Names must start and
 end with ASCII letters or numbers and may contain spaces, periods, hyphens, and
 underscores between them.
 
-Creation checks for an existing artifact with the same name and creator across
-all commits and refuses to replace it. Use `edit` with the artifact number from
-`list`. The old `upsert` command has been removed.
+Names are unique per creator. If you already have an artifact with that name,
+the server updates it instead of creating a new one; the CLI reports `updated`
+with a warning and exits nonzero. Use `edit` with the artifact number from `list`
+to update an artifact intentionally. The old `upsert` command has been removed.
 
 `edit` preserves the artifact's name and commit association. Supply `--commit`
 with a full 40- or 64-character lowercase hexadecimal OID to change the association.
@@ -103,14 +104,10 @@ silent; terminal confirmations and all deletion failures go to stderr.
 
 PR artifacts support `generic` Markdown and `embedded_html` source. The API does
 not expose renaming, edit history, version restoration, or artifact page URLs.
-`edit` and `delete` can only target your own named artifacts and refuse ambiguous names. Write commands
-require credentials that can identify the authenticated user through `GET /user`.
-
-The backend saves and deletes by name, so existence checks and number-to-name
-lookups are not atomic with the mutation. Concurrent changes can affect what a
-name identifies. If a create races with another save and the server updates
-instead, the CLI reports `updated` with a warning and exits nonzero. An edit that
-returns a different artifact number also fails explicitly.
+`view`, `edit`, and `delete` address artifacts by their PR-scoped number. Anyone
+with write access to the pull request can edit or delete any artifact. `edit` reads
+the current version before writing, so a concurrent edit between the read and the
+write can be overwritten.
 
 ## Write results
 

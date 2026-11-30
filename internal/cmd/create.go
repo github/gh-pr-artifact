@@ -20,7 +20,7 @@ func NewCreateCmd(deps Dependencies) *cobra.Command {
 		Use:     "create <pull-request-number-or-url> [<file>[#<name>]]...",
 		Aliases: []string{"new"},
 		Short:   "Create pull request artifacts",
-		Long:    "Create generic Markdown artifacts or embedded HTML artifacts from files or a single --body/--body-file. Names are unique per creator. Use edit to update an existing artifact.",
+		Long:    "Create generic Markdown artifacts or embedded HTML artifacts from files or a single --body/--body-file. Names are unique per creator; reusing one of your names updates that artifact and is reported as an error. Use edit to update an existing artifact.",
 		Args:    cobra.MinimumNArgs(1),
 	}
 	command.Flags().StringVarP(&repo, "repo", "R", "", "Select another repository using the `[HOST/]OWNER/REPO` format")
@@ -112,19 +112,6 @@ func NewCreateCmd(deps Dependencies) *cobra.Command {
 		client, err := deps.ClientFactory(pull.Repository.Host)
 		if err != nil {
 			return err
-		}
-		owner, err := client.CurrentUser(command.Context())
-		if err != nil {
-			return err
-		}
-		existing, err := client.ListArtifacts(command.Context(), pull.Repository, pull.Number, api.ListOptions{CommitOID: "all"})
-		if err != nil {
-			return err
-		}
-		for _, artifact := range existing {
-			if names[artifact.Name] && artifact.Creator != nil && artifact.Creator.ID == owner.ID {
-				return fmt.Errorf("artifact %q already exists as number %d; use edit", artifact.Name, artifact.Number)
-			}
 		}
 		resolved, err := client.ResolvePullRequest(command.Context(), pull.Repository, pull.Number)
 		if err != nil {

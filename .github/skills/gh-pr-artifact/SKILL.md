@@ -142,19 +142,15 @@ gh pr-artifact edit 123 7 --repo OWNER/REPO --body-file ./report.md
 gh pr-artifact edit 123 7 --repo OWNER/REPO --attach ./screenshots/after.png
 ```
 
-`create` refuses an existing artifact with the same name and creator, checking
-across commits. `edit` requires an existing artifact number, preserves its name,
+Names are unique per creator: if you already have an artifact with the same name,
+`create` updates it instead, reports `updated` with a warning, and exits nonzero;
+do not retry blindly. `edit` requires an existing artifact number, preserves its name,
 type, and commit association, and replaces the complete body when a body flag is
 supplied. With only `--attach`, it appends attachments to the current body.
 `--commit` changes the association; an empty value removes it.
 
-PR API writes are name-based and limited to your own artifacts. The CLI checks
-ownership using the authenticated user and refuses ambiguous names. Credentials
-must support `GET /user`; installation-only credentials cannot be identified this
-way. Existence checks and number-to-name lookups are not atomic with writes or
-deletions; concurrent changes can affect what a name identifies. If a create
-updates an artifact that appeared after its check, it reports `updated`
-with a warning and exits nonzero; do not retry blindly.
+`edit` and `delete` address artifacts by PR-scoped number, and any pull request
+writer can edit or delete any artifact, not only their own.
 
 Renaming, edit history, restoration, and artifact page URLs are not exposed by
 the PR API. Do not invent URLs or emulate a rename by creating and deleting
@@ -168,8 +164,7 @@ gh pr-artifact delete 123 7 8 --repo OWNER/REPO --yes
 
 Obtain any required user approval for the exact target artifacts before deleting.
 Deletion cannot be undone. In a terminal, omitting `--yes` prompts for confirmation;
-when prompting is unavailable, `--yes` is required. Only your own unambiguous named
-artifacts can be deleted. Successful piped deletion is silent; terminal success
+when prompting is unavailable, `--yes` is required. Successful piped deletion is silent; terminal success
 messages and all deletion failures go to stderr. Multiple deletions can partially
 succeed: check the exit status and reported artifact numbers before retrying.
 

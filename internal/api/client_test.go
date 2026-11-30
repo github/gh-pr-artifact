@@ -95,25 +95,25 @@ func TestUploadAttachmentExplainsNotFoundAsMissingWriteAccess(t *testing.T) {
 	}
 }
 
-func TestPutArtifactRequiresExactResponse(t *testing.T) {
+func TestCreateArtifactRequiresExactResponse(t *testing.T) {
 	client := newTestClient(t, func(request *http.Request) (*http.Response, error) {
-		if request.URL.EscapedPath() != "/repos/octo/project/pulls/12/artifacts/visual%20report" {
-			t.Fatalf("unexpected path: %s", request.URL.EscapedPath())
+		if request.Method != http.MethodPut || request.URL.EscapedPath() != "/repos/octo/project/pulls/12/artifacts" {
+			t.Fatalf("unexpected request: %s %s", request.Method, request.URL.EscapedPath())
 		}
 		var payload map[string]any
 		if err := json.NewDecoder(request.Body).Decode(&payload); err != nil {
 			t.Fatal(err)
 		}
-		if payload["type"] != ArtifactTypeGeneric {
+		if payload["type"] != ArtifactTypeGeneric || payload["name"] != "visual report" {
 			t.Fatalf("unexpected artifact type payload: %#v", payload)
 		}
 		return jsonResponse(http.StatusOK, `{"id":42,"number":7,"type":"generic","name":"visual report","body":"body","commit_oid":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}`), nil
 	})
 
-	artifact, err := client.PutArtifact(
+	artifact, err := client.CreateArtifact(
 		context.Background(),
 		repository.Repository{Host: "github.localhost", Owner: "octo", Name: "project"},
-		PullRequest{Number: 12},
+		12,
 		"visual report",
 		"body",
 		strings.Repeat("a", 40),
@@ -127,14 +127,14 @@ func TestPutArtifactRequiresExactResponse(t *testing.T) {
 	}
 }
 
-func TestPutArtifactRejectsUnexpectedSuccessStatus(t *testing.T) {
+func TestCreateArtifactRejectsUnexpectedSuccessStatus(t *testing.T) {
 	client := newTestClient(t, func(*http.Request) (*http.Response, error) {
 		return jsonResponse(http.StatusAccepted, `{}`), nil
 	})
-	_, err := client.PutArtifact(
+	_, err := client.CreateArtifact(
 		context.Background(),
 		repository.Repository{Host: "github.localhost", Owner: "octo", Name: "project"},
-		PullRequest{Number: 12},
+		12,
 		"report",
 		"body",
 		strings.Repeat("a", 40),
@@ -253,7 +253,7 @@ func TestListArtifactsSelectsCommitAndStopsAtLimit(t *testing.T) {
 	}
 }
 
-func TestPutArtifactUnassociatedAndCreatedStatus(t *testing.T) {
+func TestCreateArtifactUnassociatedAndCreatedStatus(t *testing.T) {
 	client := newTestClient(t, func(request *http.Request) (*http.Response, error) {
 		var payload map[string]any
 		if err := json.NewDecoder(request.Body).Decode(&payload); err != nil {
@@ -264,7 +264,7 @@ func TestPutArtifactUnassociatedAndCreatedStatus(t *testing.T) {
 		}
 		return jsonResponse(http.StatusCreated, `{"id":42,"number":7,"name":"report","body":"body","commit_oid":null}`), nil
 	})
-	artifact, err := client.PutArtifact(context.Background(), repository.Repository{Host: "github.localhost", Owner: "octo", Name: "project"}, PullRequest{Number: 12}, "report", "body", "", ArtifactTypeGeneric)
+	artifact, err := client.CreateArtifact(context.Background(), repository.Repository{Host: "github.localhost", Owner: "octo", Name: "project"}, 12, "report", "body", "", ArtifactTypeGeneric)
 	if err != nil || !artifact.Created || artifact.CommitOID != "" {
 		t.Fatalf("artifact=%#v error=%v", artifact, err)
 	}
@@ -303,7 +303,7 @@ func TestUploadAttachmentReservesGrantInActions(t *testing.T) {
 	}
 }
 
-func TestPutArtifactRetriesServiceUnavailable(t *testing.T) {
+func TestCreateArtifactRetriesServiceUnavailable(t *testing.T) {
 	requests := 0
 	client := newTestClient(t, func(request *http.Request) (*http.Response, error) {
 		requests++
@@ -314,7 +314,7 @@ func TestPutArtifactRetriesServiceUnavailable(t *testing.T) {
 		}
 		return jsonResponse(http.StatusOK, `{"id":42,"number":7,"type":"embedded_html","name":"report","body":"<h1>Hi</h1>","commit_oid":null}`), nil
 	})
-	artifact, err := client.PutArtifact(context.Background(), repository.Repository{Host: "github.localhost", Owner: "octo", Name: "project"}, PullRequest{Number: 12}, "report", "<h1>Hi</h1>", "", ArtifactTypeEmbeddedHTML)
+	artifact, err := client.CreateArtifact(context.Background(), repository.Repository{Host: "github.localhost", Owner: "octo", Name: "project"}, 12, "report", "<h1>Hi</h1>", "", ArtifactTypeEmbeddedHTML)
 	if err != nil || artifact.Type != ArtifactTypeEmbeddedHTML || requests != 2 {
 		t.Fatalf("artifact=%#v error=%v requests=%d", artifact, err, requests)
 	}
@@ -338,36 +338,62 @@ func TestUploadAttachmentDoesNotExposeGrantWhenUploadFails(t *testing.T) {
 	}
 }
 
-func TestCurrentUser(t *testing.T) {
+func TestUpdateArtifact(t *testing.T) {
 	for _, tt := range []struct {
-		body    string
-		wantErr bool
+		name     string
+		response string
+		wantErr  string
 	}{
-		{body: `{"id":1,"login":"octo"}`},
-		{body: `{"login":"octo"}`, wantErr: true},
+		{name: "saved", response: `{"id":42,"number":7,"name":"report","body":"body","commit_oid":null}`},
+		{name: "different artifact", response: `{"id":43,"number":8,"name":"report","body":"body","commit_oid":null}`, wantErr: "saved artifact 8 instead of 7"},
 	} {
-		client := newTestClient(t, func(request *http.Request) (*http.Response, error) {
-			if request.Method != http.MethodGet || request.URL.Path != "/user" {
-				t.Fatalf("unexpected identity request: %s %s", request.Method, request.URL)
+		t.Run(tt.name, func(t *testing.T) {
+			client := newTestClient(t, func(request *http.Request) (*http.Response, error) {
+				if request.Method != http.MethodPatch || request.URL.Path != "/repos/octo/project/pulls/12/artifacts/7" {
+					t.Fatalf("unexpected request: %s %s", request.Method, request.URL)
+				}
+				var payload map[string]any
+				if err := json.NewDecoder(request.Body).Decode(&payload); err != nil {
+					t.Fatal(err)
+				}
+				if commit, exists := payload["commit_oid"]; !exists || commit != "" || payload["body"] != "body" || len(payload) != 2 {
+					t.Fatalf("unexpected payload: %#v", payload)
+				}
+				return jsonResponse(http.StatusOK, tt.response), nil
+			})
+			artifact, err := client.UpdateArtifact(context.Background(), repository.Repository{Host: "github.localhost", Owner: "octo", Name: "project"}, 12, 7, "body", "")
+			if tt.wantErr == "" && (err != nil || artifact.Number != 7 || artifact.Type != ArtifactTypeGeneric) {
+				t.Fatalf("artifact=%#v error=%v", artifact, err)
 			}
-			return jsonResponse(http.StatusOK, tt.body), nil
+			if tt.wantErr != "" && (err == nil || !strings.Contains(err.Error(), tt.wantErr)) {
+				t.Fatalf("error=%v, want %q", err, tt.wantErr)
+			}
 		})
-		actor, err := client.CurrentUser(context.Background())
-		if (err != nil) != tt.wantErr || (!tt.wantErr && actor.ID != 1) {
-			t.Fatalf("actor=%#v error=%v", actor, err)
+	}
+}
+
+func TestGetArtifact(t *testing.T) {
+	client := newTestClient(t, func(request *http.Request) (*http.Response, error) {
+		if request.Method != http.MethodGet || request.URL.Path != "/repos/octo/project/pulls/12/artifacts/7" {
+			t.Fatalf("unexpected request: %s %s", request.Method, request.URL)
 		}
+		return jsonResponse(http.StatusOK, `{"id":42,"number":7,"name":"report","body":"body"}`), nil
+	})
+	artifact, err := client.GetArtifact(context.Background(), repository.Repository{Host: "github.localhost", Owner: "octo", Name: "project"}, 12, 7)
+	if err != nil || artifact.Name != "report" || artifact.Type != ArtifactTypeGeneric {
+		t.Fatalf("artifact=%#v error=%v", artifact, err)
 	}
 }
 
 func TestDeleteArtifact(t *testing.T) {
 	for _, status := range []int{http.StatusNoContent, http.StatusAccepted, http.StatusForbidden} {
 		client := newTestClient(t, func(request *http.Request) (*http.Response, error) {
-			if request.Method != http.MethodDelete || request.URL.EscapedPath() != "/repos/octo/project/pulls/12/artifacts/visual%20report" {
+			if request.Method != http.MethodDelete || request.URL.Path != "/repos/octo/project/pulls/12/artifacts/7" {
 				t.Fatalf("unexpected delete: %s %s", request.Method, request.URL)
 			}
 			return jsonResponse(status, `{"message":"Forbidden"}`), nil
 		})
-		err := client.DeleteArtifact(context.Background(), repository.Repository{Host: "github.localhost", Owner: "octo", Name: "project"}, 12, "visual report")
+		err := client.DeleteArtifact(context.Background(), repository.Repository{Host: "github.localhost", Owner: "octo", Name: "project"}, 12, 7)
 		if (err == nil) != (status == http.StatusNoContent) {
 			t.Fatalf("status=%d error=%v", status, err)
 		}

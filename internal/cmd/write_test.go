@@ -18,7 +18,6 @@ func TestCreateTextOnlyDefaultsToPullHead(t *testing.T) {
 	var out bytes.Buffer
 	fake := &fakeClient{
 		resolved: api.PullRequest{Number: 12, RepositoryID: 99, HeadOID: strings.Repeat("a", 40)},
-		artifact: api.Artifact{ID: 42, Number: 7, Name: "report", Body: "hello", CommitOID: strings.Repeat("a", 40)},
 	}
 
 	command := NewCreateCmd(testDependencies(&out, fake))
@@ -62,7 +61,6 @@ func TestCreatePublishesSuccessfulUploadsAfterLaterFailure(t *testing.T) {
 	var out bytes.Buffer
 	fake := &fakeClient{
 		resolved: api.PullRequest{Number: 12, RepositoryID: 99, HeadOID: strings.Repeat("a", 40)},
-		artifact: api.Artifact{ID: 42, Number: 7, Name: "report", CommitOID: strings.Repeat("a", 40)},
 		upload: func(asset attachments.UserAsset) (string, error) {
 			if asset.Name() == "after.png" {
 				return "", errors.New("upload denied")
@@ -85,7 +83,6 @@ func TestCreatePublishesSuccessfulUploadsAfterLaterFailure(t *testing.T) {
 	if fake.putBody != wantBody {
 		t.Fatalf("put body:\n%s\nwant:\n%s", fake.putBody, wantBody)
 	}
-	fake.artifact.Body = wantBody
 	if fake.uploads != 2 || fake.puts != 1 {
 		t.Fatalf("uploads=%d puts=%d", fake.uploads, fake.puts)
 	}
@@ -146,19 +143,17 @@ func TestCreateValidatesBeforeCreatingClient(t *testing.T) {
 
 type fakeClient struct {
 	resolved    api.PullRequest
-	artifact    api.Artifact
 	artifacts   []api.Artifact
 	listErr     error
 	listRepo    repository.Repository
 	listNumber  int
 	listOptions api.ListOptions
-	user        api.Actor
-	userErr     error
+	gets        []int
 	putErr      error
 	putUpdated  bool
 	written     []api.Artifact
-	deleted     []string
-	deleteErr   error
+	deleted     []int
+	deleteErrs  map[int]error
 	upload      func(attachments.UserAsset) (string, error)
 
 	uploads   int
@@ -178,19 +173,18 @@ func (f *fakeClient) ListArtifacts(_ context.Context, repo repository.Repository
 	return f.artifacts, f.listErr
 }
 
-func (f *fakeClient) CurrentUser(context.Context) (api.Actor, error) {
-	if f.userErr != nil {
-		return api.Actor{}, f.userErr
-	}
-	if f.user.ID == 0 {
-		return api.Actor{ID: 1, Login: "octo"}, nil
-	}
-	return f.user, nil
+func (f *fakeClient) GetArtifact(_ context.Context, repo repository.Repository, _ int, number int) (api.Artifact, error) {
+	f.listRepo = repo
+	f.gets = append(f.gets, number)
+	return findArtifact(f.artifacts, number)
 }
 
-func (f *fakeClient) DeleteArtifact(_ context.Context, _ repository.Repository, _ int, name string) error {
-	f.deleted = append(f.deleted, name)
-	return f.deleteErr
+func (f *fakeClient) DeleteArtifact(_ context.Context, _ repository.Repository, _ int, number int) error {
+	if err := f.deleteErrs[number]; err != nil {
+		return err
+	}
+	f.deleted = append(f.deleted, number)
+	return nil
 }
 
 func (f *fakeClient) UploadAttachment(_ context.Context, _ repository.Repository, _ api.PullRequest, asset attachments.UserAsset) (string, error) {
@@ -198,25 +192,28 @@ func (f *fakeClient) UploadAttachment(_ context.Context, _ repository.Repository
 	return f.upload(asset)
 }
 
-func (f *fakeClient) PutArtifact(_ context.Context, _ repository.Repository, _ api.PullRequest, name, body, commit, artifactType string) (api.Artifact, error) {
+func (f *fakeClient) CreateArtifact(_ context.Context, _ repository.Repository, _ int, name, body, commit, artifactType string) (api.Artifact, error) {
+	return f.save(api.Artifact{Number: f.puts + 7, Name: name, Type: artifactType, Created: !f.putUpdated}, body, commit)
+}
+
+func (f *fakeClient) UpdateArtifact(_ context.Context, _ repository.Repository, _ int, number int, body, commit string) (api.Artifact, error) {
+	artifact, err := findArtifact(f.artifacts, number)
+	if err != nil {
+		return api.Artifact{}, err
+	}
+	return f.save(artifact, body, commit)
+}
+
+func (f *fakeClient) save(artifact api.Artifact, body, commit string) (api.Artifact, error) {
 	f.puts++
 	f.putBody = body
 	f.putCommit = commit
 	if f.putErr != nil {
 		return api.Artifact{}, f.putErr
 	}
-	artifact := f.artifact
-	artifact.Name = name
+	artifact.ID = 42
 	artifact.Body = body
 	artifact.CommitOID = commit
-	artifact.Type = artifactType
-	if artifact.ID == 0 {
-		artifact.ID = 42
-	}
-	if artifact.Number == 0 {
-		artifact.Number = f.puts + 6
-	}
-	artifact.Created = !f.putUpdated
 	f.written = append(f.written, artifact)
 	return artifact, nil
 }

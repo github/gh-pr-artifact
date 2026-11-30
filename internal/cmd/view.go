@@ -36,11 +36,16 @@ func NewViewCmd(deps Dependencies) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			artifacts, err := client.ListArtifacts(command.Context(), pull.Repository, pull.Number, api.ListOptions{CommitOID: commit})
-			if err != nil {
-				return err
+			var artifact api.Artifact
+			if commit == "all" {
+				artifact, err = client.GetArtifact(command.Context(), pull.Repository, pull.Number, number)
+			} else {
+				var artifacts []api.Artifact
+				artifacts, err = client.ListArtifacts(command.Context(), pull.Repository, pull.Number, api.ListOptions{CommitOID: commit})
+				if err == nil {
+					artifact, err = findArtifact(artifacts, number)
+				}
 			}
-			artifact, err := findArtifact(artifacts, number)
 			if err != nil {
 				return err
 			}
