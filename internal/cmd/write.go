@@ -18,79 +18,87 @@ import (
 )
 
 var (
-	artifactName = regexp.MustCompile(`^[A-Za-z0-9](?:[A-Za-z0-9 ._-]*[A-Za-z0-9])?$`)
+	artifactName = regexp.MustCompile(`^[\p{L}\p{N}]\p{M}*(?:[ ._-]*[\p{L}\p{N}]\p{M}*)*$`)
+	asciiDigits  = regexp.MustCompile(`^[0-9]+$`)
 	fullOID      = regexp.MustCompile(`^(?:[0-9a-f]{40}|[0-9a-f]{64})$`)
 )
 
+// maxNameLength is the API's limit on artifact names, in characters.
+const maxNameLength = 231
+
 type document struct {
 	Name, Body, BodyDir, Source, CommitOID, Type string
-	Number                                       int
 }
 
-func attachmentDocuments(docs []document) []attachments.Document {
-	result := make([]attachments.Document, len(docs))
+func supportsAttachments(artifactType string) bool {
+	return artifactType == api.ArtifactTypeGeneric
+}
+
+// writeDocuments uploads attachments for the Markdown documents, then creates
+// or updates every document by name.
+func writeDocuments(ctx context.Context, deps Dependencies, client api.Client, repo repository.Repository, pull api.PullRequest, docs []document, assets []attachments.UserAsset) error {
+	results := make([]attachments.DocumentResult, len(docs))
 	for i, doc := range docs {
-		result[i] = attachments.Document{Markdown: doc.Body, Dir: doc.BodyDir}
+		results[i].Markdown = doc.Body
 	}
-	return result
-}
-
-func writeDocuments(ctx context.Context, deps Dependencies, client api.Client, repo repository.Repository, pull api.PullRequest, docs []document, assets []attachments.UserAsset, status string) error {
-	uploader := attachments.NewUploader(func(ctx context.Context, asset attachments.UserAsset) (string, error) {
-		return client.UploadAttachment(ctx, repo, pull, asset)
-	})
-	for _, doc := range docs {
-		if doc.Type == api.ArtifactTypeEmbeddedHTML && len(assets) > 0 {
-			return errors.New("attachments are not supported for embedded HTML artifacts")
-		}
-	}
-	var results []attachments.DocumentResult
-	var err error
-	if len(assets) == 0 && len(docs) > 0 && docs[0].Type == api.ArtifactTypeEmbeddedHTML {
-		results = make([]attachments.DocumentResult, len(docs))
+	if len(assets) > 0 {
+		var markdown []attachments.Document
+		var indexes []int
 		for i, doc := range docs {
-			results[i].Markdown = doc.Body
+			if supportsAttachments(doc.Type) {
+				markdown = append(markdown, attachments.Document{Markdown: doc.Body, Dir: doc.BodyDir})
+				indexes = append(indexes, i)
+			}
 		}
-	} else {
-		results, err = uploader.UploadAndAttachDocuments(ctx, attachmentDocuments(docs), assets)
-	}
-	if len(results) != len(docs) {
-		if err != nil {
-			return err
+		uploader := attachments.NewUploader(func(ctx context.Context, asset attachments.UserAsset) (string, error) {
+			return client.UploadAttachment(ctx, repo, pull, asset)
+		})
+		uploaded, err := uploader.UploadAndAttachDocuments(ctx, markdown, assets)
+		if len(uploaded) != len(markdown) {
+			if err != nil {
+				return err
+			}
+			return errors.New("attachment processing returned no document results")
 		}
-		return errors.New("attachment processing returned no document results")
+		for j, result := range uploaded {
+			results[indexes[j]] = result
+		}
 	}
+
 	failed := false
 	p := commandPrinter(deps)
+	fullName := repo.Owner + "/" + repo.Name
 	for i, doc := range docs {
 		upload := results[i]
-		result := output.Result{Number: doc.Number, Name: doc.Name, Source: doc.Source}
+		result := output.Result{Name: doc.Name, Source: doc.Source}
+		action := "publish artifact from " + doc.Source
+		if doc.Source == "" {
+			action = fmt.Sprintf("publish artifact (%s)", doc.Name)
+		} else if doc.Source == "-" {
+			action = "publish artifact from standard input"
+		}
 		if upload.Err != nil && len(upload.Uploaded) == 0 {
-			p.Failure(result, "save artifact", upload.Err)
+			p.Failure(result, action, upload.Err)
 			failed = true
 			continue
 		}
-		artifact, saveErr := client.PutArtifact(ctx, repo, pull, doc.Name, upload.Markdown, doc.CommitOID, doc.Type)
-		if saveErr == nil && doc.Number > 0 && artifact.Number != doc.Number {
-			saveErr = fmt.Errorf("the server saved artifact %d instead of %d; the artifact may have changed concurrently", artifact.Number, doc.Number)
-		}
-		if saveErr != nil {
-			p.Failure(result, "save artifact", errors.Join(upload.Err, saveErr))
+		artifact, err := client.PutArtifact(ctx, repo, pull, doc.Name, upload.Markdown, doc.CommitOID, doc.Type)
+		if err != nil {
+			p.Failure(result, action, errors.Join(upload.Err, err))
 			failed = true
 			continue
 		}
 		result.Number = artifact.Number
-		if status == "created" && !artifact.Created {
-			upload.Err = errors.Join(upload.Err, errors.New("the named artifact appeared after the create check; the server updated it instead of creating it"))
-			p.Partial("updated", result, repo.Owner+"/"+repo.Name, pull.Number, upload.Err)
-			failed = true
-			continue
+		status := "updated"
+		if artifact.Created {
+			status = "created"
 		}
+		message := output.Message(status, result, fullName, pull.Number)
 		if upload.Err != nil {
-			p.Partial(status, result, repo.Owner+"/"+repo.Name, pull.Number, upload.Err)
+			p.Partial(status, result, message, upload.Err)
 			failed = true
 		} else {
-			p.Success(status, result, repo.Owner+"/"+repo.Name, pull.Number)
+			p.Success(status, result, message)
 		}
 	}
 	if failed {
@@ -118,26 +126,6 @@ func validateCommit(value string, allowSelectors bool) error {
 	return errors.New("`--commit` must be a full 40 or 64 character lowercase hex OID")
 }
 
-func ownedArtifact(artifacts []api.Artifact, number int, owner api.Actor) (api.Artifact, error) {
-	artifact, err := findArtifact(artifacts, number)
-	if err != nil {
-		return api.Artifact{}, err
-	}
-	if artifact.Creator == nil || artifact.Creator.ID != owner.ID {
-		return api.Artifact{}, fmt.Errorf("artifact %d is not owned by the authenticated user; the PR API only writes your own named artifacts", number)
-	}
-	matches := 0
-	for _, other := range artifacts {
-		if other.Name == artifact.Name && other.Creator != nil && other.Creator.ID == owner.ID {
-			matches++
-		}
-	}
-	if matches != 1 {
-		return api.Artifact{}, fmt.Errorf("multiple artifacts match name %q and creator; the PR API cannot safely select artifact %d", artifact.Name, number)
-	}
-	return artifact, nil
-}
-
 func findArtifact(artifacts []api.Artifact, number int) (api.Artifact, error) {
 	for _, artifact := range artifacts {
 		if artifact.Number == number {
@@ -148,11 +136,15 @@ func findArtifact(artifacts []api.Artifact, number int) (api.Artifact, error) {
 }
 
 func validateName(name string) error {
-	if name == "" {
+	switch {
+	case name == "":
 		return errors.New("`--name` cannot be blank")
-	}
-	if !artifactName.MatchString(name) {
-		return errors.New("`--name` must start and end with an ASCII letter or number and contain only ASCII letters, numbers, spaces, periods, hyphens, and underscores")
+	case utf8.RuneCountInString(name) > maxNameLength:
+		return fmt.Errorf("artifact name %q is longer than %d characters", name, maxNameLength)
+	case asciiDigits.MatchString(name):
+		return fmt.Errorf("artifact name %q cannot be only digits, which select artifacts by number", name)
+	case !artifactName.MatchString(name):
+		return fmt.Errorf("invalid artifact name %q: names must start with a letter or number, end with a letter, number, or combining mark, and contain only letters, numbers, combining marks, spaces, periods, hyphens, and underscores", name)
 	}
 	return nil
 }

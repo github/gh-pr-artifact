@@ -374,6 +374,77 @@ func TestDeleteArtifact(t *testing.T) {
 	}
 }
 
+func TestGetArtifactFollowsVersionPages(t *testing.T) {
+	requests := 0
+	client := newTestClient(t, func(request *http.Request) (*http.Response, error) {
+		requests++
+		if request.Method != http.MethodGet || request.URL.Path != "/repos/octo/project/pulls/12/artifacts/7" {
+			t.Fatalf("unexpected request: %s %s", request.Method, request.URL)
+		}
+		if got, want := request.URL.RawQuery, fmt.Sprintf("per_page=100&page=%d", requests); got != want {
+			t.Fatalf("query %q, want %q", got, want)
+		}
+		if requests == 1 {
+			return jsonResponse(http.StatusOK, `{"artifact":{"id":42,"number":7,"name":"report","body":"new","commit_oid":null,"creator":{"id":1,"login":"octo"},"updated_by_actor":{"id":2,"login":"hubot"}},"versions":[{"version":2,"name":"report","body":"new","commit_oid":null,"actor":{"id":2,"login":"hubot"}}],"has_next_page":true}`), nil
+		}
+		return jsonResponse(http.StatusOK, `{"artifact":{"id":42,"number":7},"versions":[{"version":1,"name":"report","body":"old","commit_oid":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","actor":null}],"has_next_page":false}`), nil
+	})
+	artifact, err := client.GetArtifact(context.Background(), repository.Repository{Host: "github.localhost", Owner: "octo", Name: "project"}, 12, 7)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if requests != 2 || artifact.Body != "new" || artifact.Type != ArtifactTypeGeneric || artifact.UpdatedByActor.Login != "hubot" ||
+		artifact.URL != "http://github.localhost/octo/project/pull/12/artifacts/7" {
+		t.Fatalf("unexpected artifact after %d requests: %#v", requests, artifact)
+	}
+	if len(artifact.Versions) != 2 || artifact.Versions[1].Version != 1 || artifact.Versions[1].CommitOID != strings.Repeat("a", 40) || artifact.Versions[1].Actor != nil {
+		t.Fatalf("unexpected versions: %#v", artifact.Versions)
+	}
+}
+
+func TestUpdateArtifactSendsOnlyChangedFields(t *testing.T) {
+	commit := strings.Repeat("c", 40)
+	body := "replacement"
+	for _, tt := range []struct {
+		update ArtifactUpdate
+		want   string
+	}{
+		{update: ArtifactUpdate{Body: &body}, want: `{"body":"replacement"}`},
+		{update: ArtifactUpdate{CommitOID: &commit}, want: `{"commit_oid":"` + commit + `"}`},
+	} {
+		client := newTestClient(t, func(request *http.Request) (*http.Response, error) {
+			if request.Method != http.MethodPatch || request.URL.Path != "/repos/octo/project/pulls/12/artifacts/7" {
+				t.Fatalf("unexpected request: %s %s", request.Method, request.URL)
+			}
+			payload, _ := io.ReadAll(request.Body)
+			if string(payload) != tt.want {
+				t.Fatalf("payload %s, want %s", payload, tt.want)
+			}
+			return jsonResponse(http.StatusOK, `{"id":42,"number":7,"type":"generic","name":"report","body":"replacement","commit_oid":"`+commit+`"}`), nil
+		})
+		artifact, err := client.UpdateArtifact(context.Background(), repository.Repository{Host: "github.com", Owner: "octo", Name: "project"}, 12, "7", tt.update)
+		if err != nil || artifact.Number != 7 || artifact.URL != "https://github.com/octo/project/pull/12/artifacts/7" {
+			t.Fatalf("artifact=%#v error=%v", artifact, err)
+		}
+	}
+}
+
+func TestUpdateArtifactRejectsMismatchedResponse(t *testing.T) {
+	body := "replacement"
+	client := newTestClient(t, func(*http.Request) (*http.Response, error) {
+		return jsonResponse(http.StatusOK, `{"id":43,"number":8,"name":"report","body":"replacement"}`), nil
+	})
+	repo := repository.Repository{Host: "github.com", Owner: "octo", Name: "project"}
+	_, err := client.UpdateArtifact(context.Background(), repo, 12, "7", ArtifactUpdate{Body: &body})
+	if err == nil || err.Error() != "the server updated artifact 8 instead of 7" {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	_, err = client.UpdateArtifact(context.Background(), repo, 12, "test results", ArtifactUpdate{Body: &body})
+	if err == nil || err.Error() != `the server updated artifact "report" instead of "test results"` {
+		t.Fatalf("unexpected error: %v", err)
+	}
+}
+
 func TestValidateAssetURLRejectsUnexpectedPathOrHost(t *testing.T) {
 	tests := []struct {
 		name string

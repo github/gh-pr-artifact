@@ -26,21 +26,43 @@ type PullRequest struct {
 	HeadOID      string
 }
 
-// Artifact is a pull request artifact returned by the API.
+// Artifact is a pull request artifact returned by the API. The API can return
+// null for the users, commit, and timestamps.
 type Artifact struct {
-	ID        int64      `json:"id"`
-	Number    int        `json:"number"`
-	Type      string     `json:"type"`
+	ID             int64      `json:"id"`
+	Number         int        `json:"number"`
+	Type           string     `json:"type"`
+	Name           string     `json:"name"`
+	Body           string     `json:"body"`
+	CommitOID      string     `json:"commit_oid"`
+	Creator        *Actor     `json:"creator"`
+	UpdatedByActor *Actor     `json:"updated_by_actor"`
+	CreatedAt      *time.Time `json:"created_at"`
+	UpdatedAt      *time.Time `json:"updated_at"`
+	// URL is the artifact's page on GitHub. The API doesn't return it, so the
+	// client builds it from the pull request and artifact number.
+	URL     string `json:"-"`
+	Created bool   `json:"-"`
+}
+
+// Version is one retained version of an artifact.
+type Version struct {
+	Version   int        `json:"version"`
 	Name      string     `json:"name"`
 	Body      string     `json:"body"`
 	CommitOID string     `json:"commit_oid"`
-	UpdatedAt *time.Time `json:"updated_at"`
+	Actor     *Actor     `json:"actor"`
 	CreatedAt *time.Time `json:"created_at"`
-	Creator   *Actor     `json:"creator"`
-	Created   bool       `json:"-"`
 }
 
-// Actor identifies an artifact creator or the authenticated user.
+// ArtifactWithVersions is one artifact with its retained versions, newest
+// first, as the API returns a single artifact.
+type ArtifactWithVersions struct {
+	Artifact
+	Versions []Version
+}
+
+// Actor identifies a user or integration that wrote an artifact.
 type Actor struct {
 	ID    int64  `json:"id"`
 	Login string `json:"login"`
@@ -51,17 +73,30 @@ const (
 	ArtifactTypeEmbeddedHTML = "embedded_html"
 )
 
+// ArtifactTypes lists the artifact types the API accepts.
+var ArtifactTypes = []string{ArtifactTypeGeneric, ArtifactTypeEmbeddedHTML}
+
 // ListOptions selects retained versions and bounds pagination.
 type ListOptions struct {
 	CommitOID string
 	Limit     int
 }
 
-// Client is the remote behavior used by the command.
+// ArtifactUpdate is a partial update. A nil field keeps the current value.
+type ArtifactUpdate struct {
+	Body      *string `json:"body,omitempty"`
+	CommitOID *string `json:"commit_oid,omitempty"`
+}
+
+// Client is the remote behavior used by the command. An identifier is an
+// artifact number, which selects any artifact, or a name, which selects the
+// authenticated user's own artifact.
 type Client interface {
 	ResolvePullRequest(context.Context, repository.Repository, int) (PullRequest, error)
 	UploadAttachment(context.Context, repository.Repository, PullRequest, attachments.UserAsset) (string, error)
 	PutArtifact(context.Context, repository.Repository, PullRequest, string, string, string, string) (Artifact, error)
+	GetArtifact(context.Context, repository.Repository, int, int) (ArtifactWithVersions, error)
+	UpdateArtifact(context.Context, repository.Repository, int, string, ArtifactUpdate) (Artifact, error)
 	ListArtifacts(context.Context, repository.Repository, int, ListOptions) ([]Artifact, error)
 	CurrentUser(context.Context) (Actor, error)
 	DeleteArtifact(context.Context, repository.Repository, int, string) error
@@ -230,39 +265,109 @@ func (c *client) PutArtifact(ctx context.Context, repo repository.Repository, pu
 	if err != nil {
 		return Artifact{}, err
 	}
-	endpoint := fmt.Sprintf(
-		"repos/%s/%s/pulls/%d/artifacts/%s",
-		escape(repo.Owner), escape(repo.Name), pull.Number, escape(name),
-	)
+	response, err := c.write(ctx, http.MethodPut, artifactEndpoint(repo, pull.Number, name), payload)
+	if err != nil {
+		return Artifact{}, err
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusOK && response.StatusCode != http.StatusCreated {
+		io.Copy(io.Discard, response.Body)
+		return Artifact{}, fmt.Errorf("artifact upsert returned unexpected HTTP status %d", response.StatusCode)
+	}
+	var artifact Artifact
+	if err := json.NewDecoder(response.Body).Decode(&artifact); err != nil {
+		return Artifact{}, err
+	}
+	normalize(&artifact, repo, pull.Number)
+	if err := verifyArtifact(artifact, name, body, commitOID, artifactType); err != nil {
+		return Artifact{}, err
+	}
+	artifact.Created = response.StatusCode == http.StatusCreated
+	return artifact, nil
+}
+
+func (c *client) GetArtifact(ctx context.Context, repo repository.Repository, pullNumber, number int) (ArtifactWithVersions, error) {
+	var result ArtifactWithVersions
+	for page := 1; ; page++ {
+		endpoint := fmt.Sprintf("%s?per_page=100&page=%d", artifactEndpoint(repo, pullNumber, strconv.Itoa(number)), page)
+		var response struct {
+			Artifact    Artifact  `json:"artifact"`
+			Versions    []Version `json:"versions"`
+			HasNextPage bool      `json:"has_next_page"`
+		}
+		if err := c.rest.DoWithContext(ctx, http.MethodGet, endpoint, nil, &response); err != nil {
+			return ArtifactWithVersions{}, err
+		}
+		if page == 1 {
+			result.Artifact = response.Artifact
+			normalize(&result.Artifact, repo, pullNumber)
+			if result.Number != number {
+				return ArtifactWithVersions{}, fmt.Errorf("the server returned artifact %d instead of %d", result.Number, number)
+			}
+		}
+		result.Versions = append(result.Versions, response.Versions...)
+		if !response.HasNextPage || len(response.Versions) == 0 {
+			return result, nil
+		}
+	}
+}
+
+func (c *client) UpdateArtifact(ctx context.Context, repo repository.Repository, pullNumber int, identifier string, update ArtifactUpdate) (Artifact, error) {
+	if update.Body == nil && update.CommitOID == nil {
+		return Artifact{}, errors.New("an artifact update requires a body or commit OID")
+	}
+	payload, err := json.Marshal(update)
+	if err != nil {
+		return Artifact{}, err
+	}
+	response, err := c.write(ctx, http.MethodPatch, artifactEndpoint(repo, pullNumber, identifier), payload)
+	if err != nil {
+		return Artifact{}, err
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		io.Copy(io.Discard, response.Body)
+		return Artifact{}, fmt.Errorf("artifact update returned unexpected HTTP status %d", response.StatusCode)
+	}
+	var artifact Artifact
+	if err := json.NewDecoder(response.Body).Decode(&artifact); err != nil {
+		return Artifact{}, err
+	}
+	normalize(&artifact, repo, pullNumber)
+	if artifact.ID < 1 || artifact.Number < 1 {
+		return Artifact{}, errors.New("the server returned no artifact identity")
+	}
+	if number, err := strconv.Atoi(identifier); err == nil {
+		if artifact.Number != number {
+			return Artifact{}, fmt.Errorf("the server updated artifact %d instead of %d", artifact.Number, number)
+		}
+	} else if artifact.Name != identifier {
+		return Artifact{}, fmt.Errorf("the server updated artifact %q instead of %q", artifact.Name, identifier)
+	}
+	if update.Body != nil && artifact.Body != *update.Body {
+		return Artifact{}, errors.New("the server returned an artifact body that does not match the submitted body")
+	}
+	if update.CommitOID != nil && artifact.CommitOID != *update.CommitOID {
+		return Artifact{}, fmt.Errorf("the server returned commit OID %q instead of %q", artifact.CommitOID, *update.CommitOID)
+	}
+	return artifact, nil
+}
+
+// write sends an artifact mutation, retrying a 503 up to twice.
+func (c *client) write(ctx context.Context, method, endpoint string, payload []byte) (*http.Response, error) {
 	for attempt := 0; ; attempt++ {
-		response, err := c.rest.RequestWithContext(ctx, http.MethodPut, endpoint, bytes.NewReader(payload))
+		response, err := c.rest.RequestWithContext(ctx, method, endpoint, bytes.NewReader(payload))
 		if err != nil {
 			var httpErr *ghapi.HTTPError
 			if errors.As(err, &httpErr) && httpErr.StatusCode == http.StatusServiceUnavailable && attempt < 2 {
 				if err := waitForRetry(ctx, retryDelay(httpErr.Headers.Get("Retry-After"), attempt)); err != nil {
-					return Artifact{}, err
+					return nil, err
 				}
 				continue
 			}
-			return Artifact{}, err
+			return nil, err
 		}
-		defer response.Body.Close()
-		if response.StatusCode != http.StatusOK && response.StatusCode != http.StatusCreated {
-			io.Copy(io.Discard, response.Body)
-			return Artifact{}, fmt.Errorf("artifact upsert returned unexpected HTTP status %d", response.StatusCode)
-		}
-		var artifact Artifact
-		if err := json.NewDecoder(response.Body).Decode(&artifact); err != nil {
-			return Artifact{}, err
-		}
-		if artifact.Type == "" {
-			artifact.Type = ArtifactTypeGeneric
-		}
-		if err := verifyArtifact(artifact, name, body, commitOID, artifactType); err != nil {
-			return Artifact{}, err
-		}
-		artifact.Created = response.StatusCode == http.StatusCreated
-		return artifact, nil
+		return response, nil
 	}
 }
 
@@ -321,9 +426,7 @@ func (c *client) ListArtifacts(ctx context.Context, repo repository.Repository, 
 			return nil, err
 		}
 		for i := range batch {
-			if batch[i].Type == "" {
-				batch[i].Type = ArtifactTypeGeneric
-			}
+			normalize(&batch[i], repo, number)
 		}
 		artifacts = append(artifacts, batch...)
 		if options.Limit > 0 && len(artifacts) >= options.Limit {
@@ -346,9 +449,8 @@ func (c *client) CurrentUser(ctx context.Context) (Actor, error) {
 	return actor, nil
 }
 
-func (c *client) DeleteArtifact(ctx context.Context, repo repository.Repository, number int, name string) error {
-	endpoint := fmt.Sprintf("repos/%s/%s/pulls/%d/artifacts/%s", escape(repo.Owner), escape(repo.Name), number, escape(name))
-	response, err := c.rest.RequestWithContext(ctx, http.MethodDelete, endpoint, nil)
+func (c *client) DeleteArtifact(ctx context.Context, repo repository.Repository, pullNumber int, identifier string) error {
+	response, err := c.rest.RequestWithContext(ctx, http.MethodDelete, artifactEndpoint(repo, pullNumber, identifier), nil)
 	if err != nil {
 		return err
 	}
@@ -358,6 +460,28 @@ func (c *client) DeleteArtifact(ctx context.Context, repo repository.Repository,
 		return fmt.Errorf("artifact deletion returned unexpected HTTP status %d", response.StatusCode)
 	}
 	return nil
+}
+
+// ArtifactURL returns the artifact's page on GitHub.
+func ArtifactURL(repo repository.Repository, pullNumber, number int) string {
+	scheme := "https"
+	if strings.EqualFold(repo.Host, "github.localhost") {
+		scheme = "http"
+	}
+	return fmt.Sprintf("%s://%s/%s/%s/pull/%d/artifacts/%d", scheme, repo.Host, escape(repo.Owner), escape(repo.Name), pullNumber, number)
+}
+
+func artifactEndpoint(repo repository.Repository, pullNumber int, identifier string) string {
+	return fmt.Sprintf("repos/%s/%s/pulls/%d/artifacts/%s", escape(repo.Owner), escape(repo.Name), pullNumber, escape(identifier))
+}
+
+func normalize(artifact *Artifact, repo repository.Repository, pullNumber int) {
+	if artifact.Type == "" {
+		artifact.Type = ArtifactTypeGeneric
+	}
+	if artifact.Number > 0 {
+		artifact.URL = ArtifactURL(repo, pullNumber, artifact.Number)
+	}
 }
 
 func verifyArtifact(artifact Artifact, name, body, commitOID, artifactType string) error {

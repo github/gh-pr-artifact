@@ -4,6 +4,7 @@ import (
 	"io"
 	"os"
 
+	"github.com/cli/go-gh/v2/pkg/browser"
 	"github.com/cli/go-gh/v2/pkg/prompter"
 	"github.com/cli/go-gh/v2/pkg/repository"
 	"github.com/cli/go-gh/v2/pkg/term"
@@ -27,6 +28,7 @@ type Dependencies struct {
 	TerminalWidth func() (int, error)
 	CanPrompt     func() bool
 	Confirm       func(string, bool) (bool, error)
+	Browse        func(string) error
 	CurrentRepo   func() (repository.Repository, error)
 	ClientFactory api.Factory
 }
@@ -44,6 +46,7 @@ func MainDependencies() Dependencies {
 		},
 		CanPrompt:     func() bool { return term.IsTerminal(os.Stdin) && term.IsTerminal(os.Stdout) },
 		Confirm:       prompter.New(os.Stdin, os.Stdout, os.Stderr).Confirm,
+		Browse:        browser.New("", os.Stdout, os.Stderr).Browse,
 		CurrentRepo:   repository.Current,
 		ClientFactory: api.NewClient,
 	}
@@ -53,12 +56,13 @@ func MainDependencies() Dependencies {
 func NewRootCmd(deps Dependencies, version string) *cobra.Command {
 	command := &cobra.Command{
 		Use:           "pr-artifact",
-		Short:         "Manage Markdown pull request artifacts",
+		Short:         "Work with pull request artifacts",
+		Long:          "Work with pull request artifacts: Markdown and HTML documents attached to a pull request.\nThey are not GitHub Actions artifacts; to download those, use `gh run download`.",
 		SilenceErrors: true,
 		SilenceUsage:  true,
 		Version:       version,
 	}
-	command.AddCommand(NewCreateCmd(deps))
+	command.AddCommand(NewPublishCmd(deps))
 	command.AddCommand(NewEditCmd(deps))
 	command.AddCommand(NewViewCmd(deps))
 	command.AddCommand(NewDeleteCmd(deps))

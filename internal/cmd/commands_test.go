@@ -24,7 +24,7 @@ func ownArtifact(number int, name string) api.Artifact {
 	return api.Artifact{ID: int64(number), Number: number, Type: api.ArtifactTypeGeneric, Name: name, Body: "old body", CommitOID: strings.Repeat("b", 40), Creator: &api.Actor{ID: 1, Login: "octo"}}
 }
 
-func TestCreateFiles(t *testing.T) {
+func TestPublishFiles(t *testing.T) {
 	t.Chdir(t.TempDir())
 	for path, body := range map[string]string{"plan (1).md": "# Plan", "results.md": "# Results"} {
 		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
@@ -34,7 +34,7 @@ func TestCreateFiles(t *testing.T) {
 	var out bytes.Buffer
 	client := writableClient()
 	command := NewRootCmd(testDependencies(&out, client), "test")
-	command.SetArgs([]string{"create", "12", "plan (1).md", "results.md#test-results"})
+	command.SetArgs([]string{"publish", "12", "plan (1).md", "results.md#test-results"})
 	if err := command.Execute(); err != nil {
 		t.Fatal(err)
 	}
@@ -46,30 +46,28 @@ func TestCreateFiles(t *testing.T) {
 	}
 }
 
-func TestCreateChecksNamesAcrossCommits(t *testing.T) {
-	for _, owner := range []int64{1, 2} {
+func TestPublishCreatesOrUpdatesByNameWithoutPreflight(t *testing.T) {
+	for _, tt := range []struct {
+		updated bool
+		want    string
+	}{
+		{want: "created\t7\treport\t\t\n"},
+		{updated: true, want: "updated\t7\treport\t\t\n"},
+	} {
 		var out bytes.Buffer
 		client := writableClient()
-		existing := ownArtifact(3, "report")
-		existing.Creator.ID = owner
-		client.artifacts = []api.Artifact{existing}
-		command := NewCreateCmd(testDependencies(&out, client))
+		client.putUpdated = tt.updated
+		client.userErr = errors.New("GET /user unavailable")
+		client.listErr = errors.New("listing unavailable")
+		command := NewPublishCmd(testDependencies(&out, client))
 		command.SetArgs([]string{"12", "--name", "report", "--body", "new body"})
-		err := command.Execute()
-		if owner == 1 {
-			if err == nil || !strings.Contains(err.Error(), "already exists") || client.puts != 0 || client.uploads != 0 {
-				t.Fatalf("error=%v writes=%d uploads=%d", err, client.puts, client.uploads)
-			}
-		} else if err != nil || client.puts != 1 {
-			t.Fatalf("another creator's name blocked creation: %v", err)
-		}
-		if client.listOptions.CommitOID != "all" {
-			t.Fatalf("did not check all commits: %#v", client.listOptions)
+		if err := command.Execute(); err != nil || out.String() != tt.want || client.puts != 1 {
+			t.Fatalf("error=%v output=%q writes=%d", err, out.String(), client.puts)
 		}
 	}
 }
 
-func TestCreateBodyFileAndStdin(t *testing.T) {
+func TestPublishBodyFileAndStdin(t *testing.T) {
 	t.Chdir(t.TempDir())
 	if err := os.WriteFile("notes.md", []byte("# Notes"), 0o600); err != nil {
 		t.Fatal(err)
@@ -86,7 +84,7 @@ func TestCreateBodyFileAndStdin(t *testing.T) {
 		client := writableClient()
 		deps := testDependencies(&out, client)
 		deps.In = io.NopCloser(strings.NewReader("# Stdin"))
-		command := NewCreateCmd(deps)
+		command := NewPublishCmd(deps)
 		command.SetArgs(append([]string{"12"}, tt.flags...))
 		if err := command.Execute(); err != nil {
 			t.Fatal(err)
@@ -97,7 +95,7 @@ func TestCreateBodyFileAndStdin(t *testing.T) {
 	}
 }
 
-func TestCreateMultipleDocumentsUploadsSharedAssetOnce(t *testing.T) {
+func TestPublishMultipleDocumentsUploadsSharedAssetOnce(t *testing.T) {
 	t.Chdir(t.TempDir())
 	for path, body := range map[string]string{
 		"first.md":  "![First](shot.png)",
@@ -113,7 +111,7 @@ func TestCreateMultipleDocumentsUploadsSharedAssetOnce(t *testing.T) {
 	client.upload = func(_ attachments.UserAsset) (string, error) {
 		return "https://github.com/user-attachments/assets/shot", nil
 	}
-	command := NewCreateCmd(testDependencies(&out, client))
+	command := NewPublishCmd(testDependencies(&out, client))
 	command.SetArgs([]string{"12", "first.md", "second.md", "--attach", "shot.png"})
 	if err := command.Execute(); err != nil {
 		t.Fatal(err)
@@ -128,22 +126,21 @@ func TestCreateMultipleDocumentsUploadsSharedAssetOnce(t *testing.T) {
 	}
 }
 
-func TestCreateReportsConcurrentUpdate(t *testing.T) {
+func TestPublishReportsTypeConflict(t *testing.T) {
 	var out bytes.Buffer
 	client := writableClient()
-	client.putUpdated = true
-	command := NewCreateCmd(testDependencies(&out, client))
+	client.putErr = errors.New("Artifact type cannot be changed")
+	command := NewPublishCmd(testDependencies(&out, client))
 	command.SetArgs([]string{"12", "--name", "report", "--body", "new body"})
-	err := command.Execute()
-	if !errors.Is(err, ErrSilent) || !strings.HasPrefix(out.String(), "updated\t7\treport\t\t") || !strings.Contains(out.String(), "instead of creating") {
+	if err := command.Execute(); !errors.Is(err, ErrSilent) || out.String() != "failed\t\treport\t\tArtifact type cannot be changed\n" {
 		t.Fatalf("error=%v output=%q", err, out.String())
 	}
 }
 
-func TestCreateExplicitUnassociatedCommit(t *testing.T) {
+func TestPublishExplicitUnassociatedCommit(t *testing.T) {
 	var out bytes.Buffer
 	client := writableClient()
-	command := NewCreateCmd(testDependencies(&out, client))
+	command := NewPublishCmd(testDependencies(&out, client))
 	command.SetArgs([]string{"12", "--name", "report", "--body", "body", "--commit", ""})
 	if err := command.Execute(); err != nil {
 		t.Fatal(err)
@@ -153,187 +150,237 @@ func TestCreateExplicitUnassociatedCommit(t *testing.T) {
 	}
 }
 
+func artifactWithVersions(number int, name string) api.ArtifactWithVersions {
+	first := time.Date(2026, 11, 5, 19, 0, 0, 0, time.UTC)
+	second := first.Add(time.Hour)
+	artifact := ownArtifact(number, name)
+	artifact.CreatedAt, artifact.UpdatedAt = &first, &second
+	artifact.UpdatedByActor = &api.Actor{ID: 2, Login: "hubot"}
+	artifact.URL = "https://github.com/octo/project/pull/12/artifacts/7"
+	return api.ArtifactWithVersions{
+		Artifact: artifact,
+		Versions: []api.Version{
+			{Version: 2, Name: name, Body: artifact.Body, CommitOID: artifact.CommitOID, Actor: artifact.UpdatedByActor, CreatedAt: &second},
+			{Version: 1, Name: name, Body: "first body", Actor: artifact.Creator, CreatedAt: &first},
+		},
+	}
+}
+
 func TestEdit(t *testing.T) {
 	t.Chdir(t.TempDir())
 	if err := os.WriteFile("shot.png", []byte("image"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-
+	body := func(value string) *string { return &value }
 	for _, tt := range []struct {
 		name   string
-		flags  []string
-		body   string
-		commit string
+		args   []string
+		update api.ArtifactUpdate
+		want   string
 	}{
-		{name: "replace body and retain commit", flags: []string{"--body", "replacement"}, body: "replacement", commit: strings.Repeat("b", 40)},
-		{name: "change commit", flags: []string{"--commit", strings.Repeat("c", 40)}, body: "old body", commit: strings.Repeat("c", 40)},
-		{name: "remove association", flags: []string{"--commit", ""}, body: "old body"},
-		{name: "append attachment", flags: []string{"--attach", "shot.png"}, body: "old body\n\n![shot](https://github.com/user-attachments/assets/shot)", commit: strings.Repeat("b", 40)},
+		{name: "replace body and keep commit", args: []string{"12", "7", "--body", "replacement"}, update: api.ArtifactUpdate{Body: body("replacement")}, want: "updated\t7\treport\t\t\n"},
+		{name: "change commit only", args: []string{"12", "7", "--commit", strings.Repeat("c", 40)}, update: api.ArtifactUpdate{CommitOID: body(strings.Repeat("c", 40))}, want: "updated\t7\treport\t\t\n"},
+		{name: "append attachment", args: []string{"12", "7", "--attach", "shot.png"}, update: api.ArtifactUpdate{Body: body("old body\n\n![shot](https://github.com/user-attachments/assets/shot)")}, want: "updated\t7\treport\t\t\n"},
+		{name: "artifact URL", args: []string{"https://github.com/octo/project/pull/12/artifacts/7", "--body", "replacement"}, update: api.ArtifactUpdate{Body: body("replacement")}, want: "updated\t7\treport\t\t\n"},
+		{name: "restore version", args: []string{"12", "7", "--restore-version", "1"}, update: api.ArtifactUpdate{Body: body("first body")}, want: "restored\t7\treport\t\t\n"},
+		{name: "restore current version", args: []string{"12", "7", "--restore-version", "2"}, want: "skipped\t7\treport\t\talready matches version 2\n"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			var out bytes.Buffer
 			client := writableClient()
-			client.artifacts = []api.Artifact{ownArtifact(7, "report")}
-			client.artifact = client.artifacts[0]
+			client.got = artifactWithVersions(7, "report")
+			client.got.Creator.ID = 2
 			client.upload = func(_ attachments.UserAsset) (string, error) {
 				return "https://github.com/user-attachments/assets/shot", nil
 			}
 			command := NewEditCmd(testDependencies(&out, client))
-			command.SetArgs(append([]string{"12", "7"}, tt.flags...))
+			command.SetArgs(tt.args)
 			if err := command.Execute(); err != nil {
 				t.Fatal(err)
 			}
-			if client.putBody != tt.body || client.putCommit != tt.commit || client.written[0].Name != "report" {
-				t.Fatalf("unexpected edit: %#v", client.written)
+			if out.String() != tt.want {
+				t.Fatalf("output %q, want %q", out.String(), tt.want)
 			}
-			if out.String() != "updated\t7\treport\t\t\n" || client.listOptions.CommitOID != "all" {
-				t.Fatalf("output=%q lookup=%#v", out.String(), client.listOptions)
+			if tt.update == (api.ArtifactUpdate{}) {
+				if len(client.updates) != 0 {
+					t.Fatalf("unexpected update: %#v", client.updates)
+				}
+				return
+			}
+			if len(client.updates) != 1 || client.updateID != "7" || !reflect.DeepEqual(client.updates[0], tt.update) || client.puts != 0 {
+				t.Fatalf("updates=%#v id=%q puts=%d", client.updates, client.updateID, client.puts)
 			}
 		})
 	}
 }
 
-func TestEditPreservesEmbeddedHTMLType(t *testing.T) {
-	var out bytes.Buffer
-	client := writableClient()
-	existing := ownArtifact(7, "html-report")
-	existing.Type = api.ArtifactTypeEmbeddedHTML
-	existing.Body = "<h1>Old</h1>"
-	client.artifacts = []api.Artifact{existing}
-	command := NewEditCmd(testDependencies(&out, client))
-	command.SetArgs([]string{"12", "7", "--body", "<h1>Updated</h1>"})
-	if err := command.Execute(); err != nil {
+func TestEditByName(t *testing.T) {
+	t.Chdir(t.TempDir())
+	if err := os.WriteFile("shot.png", []byte("image"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if len(client.written) != 1 || client.written[0].Type != api.ArtifactTypeEmbeddedHTML || client.putBody != "<h1>Updated</h1>" {
-		t.Fatalf("unexpected update: %#v", client.written)
-	}
-}
-
-func TestMutationsRefuseUnownedMissingAndAmbiguousArtifacts(t *testing.T) {
-	foreign := ownArtifact(7, "report")
+	foreign := ownArtifact(8, "report")
 	foreign.Creator.ID = 2
-	for _, artifacts := range [][]api.Artifact{
-		nil,
-		{foreign},
-		{ownArtifact(7, "report"), ownArtifact(8, "report")},
+	for _, tt := range []struct {
+		name   string
+		flags  []string
+		lookup bool
+		want   string
+	}{
+		{name: "body goes straight to the update", flags: []string{"--body", "replacement"}, want: "updated\t7\treport\t\t\n"},
+		{name: "attachments look up the caller's artifact", flags: []string{"--attach", "shot.png"}, lookup: true, want: "updated\t7\treport\t\t\n"},
+		{name: "restore looks up the caller's artifact", flags: []string{"--restore-version", "1"}, lookup: true, want: "restored\t7\treport\t\t\n"},
 	} {
-		for _, action := range []string{"edit", "delete"} {
+		t.Run(tt.name, func(t *testing.T) {
 			var out bytes.Buffer
 			client := writableClient()
-			client.artifacts = artifacts
-			command := NewRootCmd(testDependencies(&out, client), "test")
-			args := []string{action, "12", "7"}
-			if action == "edit" {
-				args = append(args, "--body", "replacement")
-			} else {
-				args = append(args, "--yes")
+			client.got = artifactWithVersions(7, "report")
+			client.artifacts = []api.Artifact{foreign, client.got.Artifact}
+			client.userErr = errors.New("GET /user unavailable")
+			if tt.lookup {
+				client.userErr = nil
 			}
-			command.SetArgs(args)
-			if err := command.Execute(); err == nil || client.puts != 0 || len(client.deleted) != 0 || client.uploads != 0 {
-				t.Fatalf("%s error=%v writes=%d deletes=%v", action, err, client.puts, client.deleted)
+			client.upload = func(attachments.UserAsset) (string, error) {
+				return "https://github.com/user-attachments/assets/shot", nil
 			}
-		}
+			command := NewEditCmd(testDependencies(&out, client))
+			command.SetArgs(append([]string{"12", "report"}, tt.flags...))
+			if err := command.Execute(); err != nil {
+				t.Fatal(err)
+			}
+			if out.String() != tt.want || client.updateID != "report" || len(client.updates) != 1 {
+				t.Fatalf("output=%q id=%q updates=%#v", out.String(), client.updateID, client.updates)
+			}
+			if wantGet := map[bool]int{true: 7}[tt.lookup]; client.getNumber != wantGet {
+				t.Fatalf("got artifact %d, want %d", client.getNumber, wantGet)
+			}
+		})
 	}
 }
 
-func TestMutationsRefuseUnknownIdentity(t *testing.T) {
-	for _, args := range [][]string{
-		{"create", "12", "--name", "report", "--body", "body"},
-		{"edit", "12", "7", "--body", "body"},
-		{"delete", "12", "7", "--yes"},
-	} {
+func TestEditByNameRefusesMissingOrAmbiguousLookup(t *testing.T) {
+	for _, artifacts := range [][]api.Artifact{nil, {ownArtifact(7, "report"), ownArtifact(8, "report")}} {
 		var out bytes.Buffer
-		cause := errors.New("identity unavailable")
 		client := writableClient()
-		client.userErr = cause
-		client.artifacts = []api.Artifact{ownArtifact(7, "report")}
-		command := NewRootCmd(testDependencies(&out, client), "test")
-		command.SetArgs(args)
-		if err := command.Execute(); !errors.Is(err, cause) || client.puts != 0 || client.uploads != 0 || len(client.deleted) != 0 {
-			t.Fatalf("error=%v writes=%d uploads=%d deletes=%v", err, client.puts, client.uploads, client.deleted)
+		client.artifacts = artifacts
+		command := NewEditCmd(testDependencies(&out, client))
+		command.SetArgs([]string{"12", "report", "--restore-version", "1"})
+		if err := command.Execute(); !errors.Is(err, ErrSilent) || len(client.updates) != 0 || !strings.HasPrefix(out.String(), "failed\t\treport\t\t") {
+			t.Fatalf("error=%v output=%q updates=%#v", err, out.String(), client.updates)
 		}
 	}
 }
 
-func TestEditReportsChangedIdentity(t *testing.T) {
+func TestEditRefusesAttachmentsForEmbeddedHTML(t *testing.T) {
+	t.Chdir(t.TempDir())
+	if err := os.WriteFile("shot.png", []byte("image"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	var out bytes.Buffer
 	client := writableClient()
-	client.artifacts = []api.Artifact{ownArtifact(7, "report")}
-	client.artifact = ownArtifact(8, "report")
+	client.got = artifactWithVersions(7, "html-report")
+	client.got.Type = api.ArtifactTypeEmbeddedHTML
+	command := NewEditCmd(testDependencies(&out, client))
+	command.SetArgs([]string{"12", "7", "--attach", "shot.png"})
+	if err := command.Execute(); err == nil || !strings.Contains(err.Error(), "HTML") || len(client.updates) != 0 || client.uploads != 0 {
+		t.Fatalf("error=%v updates=%#v uploads=%d", err, client.updates, client.uploads)
+	}
+}
+
+func TestEditReportsMissingArtifact(t *testing.T) {
+	var out bytes.Buffer
+	client := writableClient()
+	client.got = artifactWithVersions(8, "report")
 	command := NewEditCmd(testDependencies(&out, client))
 	command.SetArgs([]string{"12", "7", "--body", "replacement"})
-	if err := command.Execute(); !errors.Is(err, ErrSilent) || !strings.Contains(out.String(), "server saved artifact 8 instead of 7") {
-		t.Fatalf("error=%v output=%q", err, out.String())
+	if err := command.Execute(); !errors.Is(err, ErrSilent) || out.String() != "failed\t7\t\t\tNot Found\n" || len(client.updates) != 0 {
+		t.Fatalf("error=%v output=%q updates=%#v", err, out.String(), client.updates)
 	}
 }
 
 func TestView(t *testing.T) {
-	created := time.Date(2026, 11, 5, 19, 0, 0, 0, time.UTC)
-	artifact := ownArtifact(7, "report")
-	artifact.CreatedAt, artifact.UpdatedAt = &created, &created
+	artifact := artifactWithVersions(7, "report")
+	oid := strings.Repeat("b", 40)
 	for _, tt := range []struct {
 		name  string
 		flags []string
 		want  string
 	}{
-		{name: "raw", want: "name:\treport\nnumber:\t7\ntype:\tgeneric\ncommit:\t" + strings.Repeat("b", 40) + "\ncreator:\tocto\ncreated:\t2026-11-05T19:00:00Z\nupdated:\t2026-11-05T19:00:00Z\n--\nold body\n"},
-		{name: "JSON", flags: []string{"--json", "number,name"}, want: "{\"name\":\"report\",\"number\":7}\n"},
+		{name: "raw", want: "name:\treport\nnumber:\t7\nversion:\t2\ntype:\tgeneric\ncommit:\t" + oid + "\ncreator:\tocto\ncreated:\t2026-11-05T19:00:00Z\nupdated-by:\thubot\nupdated:\t2026-11-05T20:00:00Z\nurl:\thttps://github.com/octo/project/pull/12/artifacts/7\n--\nold body\n"},
+		{name: "earlier version", flags: []string{"--version", "1"}, want: "name:\treport\nnumber:\t7\nversion:\t1\ntype:\tgeneric\ncommit:\t\ncreator:\tocto\ncreated:\t2026-11-05T19:00:00Z\nupdated-by:\tocto\nupdated:\t2026-11-05T19:00:00Z\nurl:\thttps://github.com/octo/project/pull/12/artifacts/7\n--\nfirst body\n"},
+		{name: "JSON", flags: []string{"--json", "number,name,updatedByActor,url"}, want: `{"name":"report","number":7,"updatedByActor":{"id":2,"login":"hubot"},"url":"https://github.com/octo/project/pull/12/artifacts/7"}` + "\n"},
+		{name: "versions", flags: []string{"--json", "versions", "--jq", ".versions[] | [.version, .commitOid, .actor.login] | @tsv"}, want: "2\t" + oid + "\thubot\n1\t\tocto\n"},
 		{name: "jq", flags: []string{"--json", "body", "--jq", ".body"}, want: "old body\n"},
 		{name: "template", flags: []string{"--json", "number,name", "--template", "{{.number}} {{.name}}\n"}, want: "7 report\n"},
-		{name: "empty template", flags: []string{"--json", "name", "--template", ""}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			var out bytes.Buffer
-			client := &fakeClient{artifacts: []api.Artifact{artifact}}
+			client := &fakeClient{got: artifact}
 			command := NewViewCmd(testDependencies(&out, client))
-			command.SetArgs(append([]string{"https://git.example.com/team/project/pull/12", "7"}, tt.flags...))
+			command.SetArgs(append([]string{"https://git.example.com/team/project/pull/12/artifacts/7"}, tt.flags...))
 			if err := command.Execute(); err != nil {
 				t.Fatal(err)
 			}
-			if out.String() != tt.want || client.listRepo.Host != "git.example.com" || client.listOptions.CommitOID != "all" {
-				t.Fatalf("output=%q target=%#v options=%#v", out.String(), client.listRepo, client.listOptions)
+			if out.String() != tt.want || client.listRepo.Host != "git.example.com" || client.getNumber != 7 {
+				t.Fatalf("output=%q target=%#v number=%d", out.String(), client.listRepo, client.getNumber)
 			}
 		})
 	}
 }
 
-func TestViewMissingAndNullableFields(t *testing.T) {
+func TestViewWebAndMissingVersion(t *testing.T) {
 	var out bytes.Buffer
-	client := &fakeClient{artifacts: []api.Artifact{{Number: 7, Name: "report"}}}
+	client := &fakeClient{got: artifactWithVersions(7, "report")}
+	deps := testDependencies(&out, client)
+	var opened string
+	deps.Browse = func(url string) error {
+		opened = url
+		return nil
+	}
+	command := NewViewCmd(deps)
+	command.SetArgs([]string{"12", "7", "--web"})
+	if err := command.Execute(); err != nil || opened != "https://github.com/octo/project/pull/12/artifacts/7" || out.Len() != 0 {
+		t.Fatalf("error=%v opened=%q output=%q", err, opened, out.String())
+	}
+	command = NewViewCmd(deps)
+	command.SetArgs([]string{"12", "7", "--version", "5"})
+	if err := command.Execute(); err == nil || err.Error() != "version 5 not found for artifact 7" {
+		t.Fatalf("unexpected error: %v", err)
+	}
+}
+
+func TestViewNullableFields(t *testing.T) {
+	var out bytes.Buffer
+	client := &fakeClient{got: api.ArtifactWithVersions{Artifact: api.Artifact{Number: 7, Name: "report"}}}
 	command := NewViewCmd(testDependencies(&out, client))
-	command.SetArgs([]string{"12", "7", "--json", "commitOid,creator,createdAt,updatedAt"})
+	command.SetArgs([]string{"12", "7", "--json", "commitOid,creator,createdAt,updatedAt,updatedByActor,versions"})
 	if err := command.Execute(); err != nil {
 		t.Fatal(err)
 	}
-	if out.String() != "{\"commitOid\":null,\"createdAt\":null,\"creator\":null,\"updatedAt\":null}\n" {
+	if out.String() != `{"commitOid":null,"createdAt":null,"creator":null,"updatedAt":null,"updatedByActor":null,"versions":[]}`+"\n" {
 		t.Fatalf("unexpected nullable fields: %q", out.String())
-	}
-	out.Reset()
-	command = NewViewCmd(testDependencies(&out, client))
-	command.SetArgs([]string{"12", "8"})
-	if err := command.Execute(); err == nil || out.Len() != 0 {
-		t.Fatalf("error=%v output=%q", err, out.String())
 	}
 }
 
 func TestDelete(t *testing.T) {
+	foreign := ownArtifact(8, "plan")
+	foreign.Creator.ID = 2
 	for _, tty := range []bool{false, true} {
 		var out, errOut bytes.Buffer
-		client := &fakeClient{artifacts: []api.Artifact{ownArtifact(7, "report"), ownArtifact(8, "plan")}}
+		client := &fakeClient{artifacts: []api.Artifact{ownArtifact(7, "report"), foreign}}
 		deps := testDependencies(&out, client)
 		deps.ErrOut = &errOut
 		deps.IsStdoutTTY = func() bool { return tty }
 		command := NewDeleteCmd(deps)
-		command.SetArgs([]string{"12", "7", "8", "7", "--yes"})
+		command.SetArgs([]string{"12", "7", "8", "--yes"})
 		if err := command.Execute(); err != nil {
 			t.Fatal(err)
 		}
-		if !reflect.DeepEqual(client.deleted, []string{"report", "plan"}) || out.Len() != 0 {
+		if !reflect.DeepEqual(client.deleted, []string{"7", "8"}) || out.Len() != 0 {
 			t.Fatalf("deletes=%v stdout=%q", client.deleted, out.String())
 		}
 		if tty {
-			if !strings.Contains(errOut.String(), "Deleted artifact 7 (report) from octo/project#12") {
+			if !strings.Contains(errOut.String(), "Deleted artifact 8 (plan) from octo/project#12") {
 				t.Fatalf("stderr=%q", errOut.String())
 			}
 		} else if errOut.Len() != 0 {
@@ -342,22 +389,43 @@ func TestDelete(t *testing.T) {
 	}
 }
 
+func TestDeleteByName(t *testing.T) {
+	for _, tty := range []bool{false, true} {
+		var out, errOut bytes.Buffer
+		client := &fakeClient{artifacts: []api.Artifact{ownArtifact(7, "report")}, userErr: errors.New("GET /user unavailable")}
+		deps := testDependencies(&out, client)
+		deps.ErrOut = &errOut
+		deps.IsStdoutTTY = func() bool { return tty }
+		command := NewDeleteCmd(deps)
+		command.SetArgs([]string{"12", "test results", "7", "--yes"})
+		if err := command.Execute(); err != nil {
+			t.Fatal(err)
+		}
+		if !reflect.DeepEqual(client.deleted, []string{"test results", "7"}) || out.Len() != 0 {
+			t.Fatalf("deletes=%v stdout=%q", client.deleted, out.String())
+		}
+		if tty && !strings.Contains(errOut.String(), "✓ Deleted artifact \"test results\" from octo/project#12\n✓ Deleted artifact 7 (report) from octo/project#12\n") {
+			t.Fatalf("stderr=%q", errOut.String())
+		}
+	}
+}
+
 func TestDeleteConfirmation(t *testing.T) {
 	for _, confirm := range []bool{false, true} {
 		var out bytes.Buffer
-		client := &fakeClient{artifacts: []api.Artifact{ownArtifact(7, "report")}}
+		client := &fakeClient{artifacts: []api.Artifact{ownArtifact(7, "report"), ownArtifact(8, "plan")}}
 		deps := testDependencies(&out, client)
 		deps.CanPrompt = func() bool { return true }
 		prompted := false
 		deps.Confirm = func(prompt string, defaultValue bool) (bool, error) {
 			prompted = true
-			if defaultValue || !strings.Contains(prompt, "7 (report)") || !strings.Contains(prompt, "octo/project#12") {
+			if defaultValue || prompt != "Delete artifacts 7 (report) and 8 (plan) from octo/project#12?" {
 				t.Fatalf("unsafe confirmation: %s default=%v", prompt, defaultValue)
 			}
 			return confirm, nil
 		}
 		command := NewDeleteCmd(deps)
-		command.SetArgs([]string{"12", "7"})
+		command.SetArgs([]string{"https://github.com/octo/project/pull/12/artifacts/7", "https://github.com/octo/project/pull/12/artifacts/8"})
 		err := command.Execute()
 		if !prompted || (confirm && err != nil) || (!confirm && (err == nil || len(client.deleted) != 0)) {
 			t.Fatalf("confirmed=%v prompted=%v error=%v deletes=%v", confirm, prompted, err, client.deleted)
@@ -375,7 +443,7 @@ func TestDeleteReportsPartialFailure(t *testing.T) {
 	if err := command.Execute(); !errors.Is(err, ErrSilent) {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if !reflect.DeepEqual(client.deleted, []string{"report"}) || !strings.Contains(errOut.String(), "8: artifact 8 was not found") || out.Len() != 0 {
+	if !reflect.DeepEqual(client.deleted, []string{"7"}) || !strings.Contains(errOut.String(), "8: artifact 8 was not found") || out.Len() != 0 {
 		t.Fatalf("deletes=%v stdout=%q stderr=%q", client.deleted, out.String(), errOut.String())
 	}
 }
@@ -399,22 +467,36 @@ func TestDeleteDoesNotPromptOrDeleteAfterFailedLookup(t *testing.T) {
 func TestCommandValidationBeforeRemoteWork(t *testing.T) {
 	for _, args := range [][]string{
 		{"upsert", "12", "--name", "report", "--body", "body"},
-		{"create", "12"},
-		{"create", "12", "--body", "body"},
-		{"create", "12", "--name", "report", "--body", "body", "--body-file", "-"},
-		{"create", "12", "--type", "unsupported", "--name", "report", "--body", "body"},
-		{"create", "12", "one.md", "two.md", "--name", "report"},
+		{"publish", "12"},
+		{"publish", "12", "--body", "body"},
+		{"publish", "12", "--name", "report", "--body", "body", "--body-file", "-"},
+		{"publish", "12", "--type", "unsupported", "--name", "report", "--body", "body"},
+		{"publish", "12", "one.md", "two.md", "--name", "report"},
+		{"publish", "12", "--name", "123", "--body", "body"},
 		{"edit", "12", "7"},
-		{"edit", "12", "bad", "--body", "body"},
+		{"edit", "12"},
+		{"edit", "12", "bad/name", "--body", "body"},
+		{"edit", "12", "0", "--body", "body"},
 		{"edit", "12", "7", "--name", "new name"},
+		{"edit", "12", "7", "--commit", ""},
+		{"edit", "12", "7", "--restore-version", "1", "--body", "body"},
+		{"edit", "12", "7", "--restore-version", "0"},
 		{"delete", "12", "7"},
-		{"delete", "12", "bad", "--yes"},
+		{"delete", "12", "bad/name", "--yes"},
+		{"delete", "12", "report", "report", "--yes"},
+		{"delete", "12", "7", "7", "--yes"},
+		{"delete", "https://github.com/octo/project/pull/12/artifacts/7", "https://github.com/octo/project/pull/13/artifacts/8", "--yes"},
+		{"view", "12", "report"},
+		{"view", "12", "7", "--version", "1", "--json", "body"},
+		{"view", "12", "7", "--version", "1", "--web"},
+		{"view", "https://github.com/octo/project/pull/12/files", "--json", "body"},
 		{"view", "12", "7", "--jq", ".body"},
 		{"view", "12", "7", "--jq", ""},
 		{"view", "12", "7", "--json", "bogus"},
 		{"list", "12", "--json"},
 		{"list", "12", "--limit", "0"},
 		{"list", "12", "--commit", "short"},
+		{"list", "12", "--type", "link"},
 		{"list", "12", "--json", "body", "--jq", ".body", "--template", "{{.}}"},
 	} {
 		t.Run(strings.Join(args, " "), func(t *testing.T) {

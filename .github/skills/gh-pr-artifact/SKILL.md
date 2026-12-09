@@ -1,16 +1,22 @@
 ---
 name: gh-pr-artifact
-description: Create, edit, view, list, or delete generic Markdown and embedded HTML pull request artifacts using the gh-pr-artifact GitHub CLI extension, optionally uploading local screenshots, images, or videos for Markdown artifacts. Use for managing PR reports, visual comparisons, or recordings, not Actions workflow artifacts, PR comments, or PR descriptions.
+description: Publish, edit, restore, view, list, or delete generic Markdown and embedded HTML pull request artifacts using the gh-pr-artifact GitHub CLI extension, optionally uploading local screenshots, images, or videos for Markdown artifacts. Use for managing PR reports, visual comparisons, or recordings, not Actions workflow artifacts, PR comments, or PR descriptions.
 ---
 
 # Manage pull request artifacts
 
 Use `gh pr-artifact list` to discover existing artifacts and
-`gh pr-artifact create` to publish a complete Markdown or embedded HTML document under a stable
-name. Use `edit` with the artifact number to replace its body or append
-attachments. `view` reads an artifact and `delete` removes it. The old `upsert`
-command is no longer available. This extension does not edit the PR description
-or post a comment.
+`gh pr-artifact publish` to create or update a complete Markdown or embedded HTML document under a
+stable name. Use `edit` with the artifact number to replace its body, append
+attachments, change its commit, or restore an earlier version. `view` reads an
+artifact and its edit history, and `delete` removes artifacts. This extension
+does not edit the PR description or post a comment.
+
+Commands that act on existing artifacts take a PR and artifact numbers, such as
+`123 7`, or artifact URLs, such as `https://github.com/OWNER/REPO/pull/123/artifacts/7`.
+A number selects any artifact on the PR. `edit` and `delete` also accept the name
+of one of your own artifacts instead of a number, such as `123 test-results`; a
+value made up only of digits is always a number. `view` takes numbers only.
 
 ## List existing artifacts
 
@@ -25,7 +31,8 @@ artifacts selected for the current PR head plus unassociated fallbacks, followin
 pagination automatically. Use `--commit all` to find the newest retained version
 of each artifact across commits, including artifacts that no longer appear in the
 default view. `--commit current` or a full commit OID selects that commit's versions
-and fallbacks. `--limit N` caps the number fetched. Names can repeat across creators;
+and fallbacks. `--type generic|embedded_html` filters by type, and `--limit N` caps
+the number listed. Names can repeat across creators;
 retain artifact numbers to distinguish entries.
 
 The target is a positive PR number or URL. With a number, prefer an explicit
@@ -33,10 +40,10 @@ The target is a positive PR number or URL. With a number, prefer an explicit
 checkout. A PR URL selects its own host and repository, overriding `--repo`.
 
 Terminal output shows a count and target summary followed by a table with
-`NUMBER`, `NAME`, `COMMIT`, and `UPDATED` columns. Commit OIDs are abbreviated to
-seven characters and update times are relative. When piped or redirected, output
-is headerless, tab-separated rows of artifact number, name, full commit OID, and
-RFC 3339 update timestamp. Missing commits or timestamps leave empty fields;
+`NUMBER`, `NAME`, `TYPE`, `COMMIT`, and `UPDATED` columns. Commit OIDs are abbreviated
+to seven characters and update times are relative. When piped or redirected, output
+is headerless, tab-separated rows of artifact number, name, type, full commit OID,
+and RFC 3339 update timestamp. Missing commits or timestamps leave empty fields;
 artifact bodies are not printed. An empty list exits successfully, printing
 `no artifacts found on OWNER/REPO#123` on stderr in a terminal and nothing when
 piped. Failures exit nonzero and report an error on stderr; do not interpret a
@@ -46,24 +53,30 @@ failed listing as an empty PR.
 
 ```sh
 gh pr-artifact view 123 7 --repo OWNER/REPO
+gh pr-artifact view 123 7 --repo OWNER/REPO --version 2
 gh pr-artifact view 123 7 --repo OWNER/REPO --json body --jq .body
+gh pr-artifact view 123 7 --repo OWNER/REPO --json versions
 ```
 
-`view` defaults to the newest retained version regardless of commit. Use
-`--commit current` or a full OID to select versions as in `list`. Terminal output
-renders Markdown with metadata; embedded HTML is shown as source text. Piped output
-has fixed metadata lines, a `--` separator, and the raw body.
+`view` shows the current version with its edit history; `--version N` shows an
+earlier version. Terminal output renders Markdown with metadata; embedded HTML is
+shown as source text. Piped output has fixed `name`, `number`, `version`, `type`,
+`commit`, `creator`, `created`, `updated-by`, `updated`, and `url` lines, a `--`
+separator, and the raw body. `--web` opens the artifact's page in a browser; do
+not use it in non-interactive sessions.
 
 `list` and `view` support `--json fields`, `--jq expression`, and
 `--template template`. JSON fields are `body`, `commitOid`, `createdAt`, `creator`,
-`id`, `name`, `number`, `type`, and `updatedAt`. A list is an array; a view is an object.
+`id`, `name`, `number`, `type`, `updatedAt`, `updatedByActor`, and `url`. `view` also
+offers `versions`: the edit history, newest first, each with `version`, `name`,
+`body`, `commitOid`, `actor`, and `createdAt`. A list is an array; a view is an object.
 Read operations do not publish shared content.
 
 ## Before publishing
 
 1. Identify the target repository, PR, artifact name or number, complete body,
-   and any local attachments. List existing artifacts before deciding between
-   `create` and `edit`.
+   and any local attachments. List existing artifacts first: `publish` replaces
+   the content of your artifact with the same name.
 2. Check installation and authentication:
 
    ```sh
@@ -81,44 +94,53 @@ Read operations do not publish shared content.
    content. Resolve attachment paths before running the command.
 4. Follow the user's publishing approval requirements. When confirmation is
    required, show the target, name, exact body, and attachment list and obtain
-   approval before executing. `create` and `edit` write shared content and upload
+   approval before executing. `publish` and `edit` write shared content and upload
    files; there is no dry-run mode.
 
 ## Publish a Markdown or HTML report
 
+`publish` creates or updates your artifact by name in one atomic request. If you
+already have an artifact with the name, a new version replaces its content and
+the status is `updated`; otherwise it is `created`. Both are successes. Other
+users' artifacts with the same name are never touched. Publishing a different
+type under an existing name fails. Use `publish` to republish a stable name, such
+as test results on each run; it works with installation tokens such as
+`GITHUB_TOKEN`. An unintended update can be undone with `edit --restore-version`.
+
 Prefer a file for multiline Markdown:
 
 ```sh
-gh pr-artifact create 123 --repo OWNER/REPO \
+gh pr-artifact publish 123 --repo OWNER/REPO \
   --name test-report --body-file ./report.md
 ```
 
 For short text, use `--body`:
 
 ```sh
-gh pr-artifact create 123 --repo OWNER/REPO \
+gh pr-artifact publish 123 --repo OWNER/REPO \
   --name test-report --body 'Tests passed: 42. No failures.'
 
 # Publish HTML source as an embedded HTML artifact.
-gh pr-artifact create 123 --repo OWNER/REPO \
-  --name coverage --type embedded_html --body-file ./coverage.html
+gh pr-artifact publish 123 --repo OWNER/REPO \
+  --name coverage --body-file ./coverage.html
 ```
 
 Supply exactly one of `--body` or `--body-file`. `--body-file -` reads standard
 input. Inline bodies and stdin require `--name`. The body must be nonblank UTF-8
-text without NUL bytes. Artifacts default to `generic`; `--type embedded_html`
-sets the immutable artifact type. The CLI shows HTML source as text and does not
-render it. File attachments are supported only for generic Markdown artifacts.
+text without NUL bytes. Documents are `generic`, except `.html` and `.htm` files,
+which are `embedded_html`; `--type generic|embedded_html` sets every document's
+type instead. The type can't change later. The CLI shows HTML source as text and
+does not render it. File attachments are supported only for generic Markdown artifacts.
 
 Alternatively, pass positional files, optionally using `#<name>` per file:
 
 ```sh
-gh pr-artifact create 123 --repo OWNER/REPO report.md 'plan.md#Implementation plan'
+gh pr-artifact publish 123 --repo OWNER/REPO report.md 'plan.md#Implementation plan'
 ```
 
 Do not combine positional files with body flags. Filenames supply default names,
 with unsupported characters removed; `--name` can override one file's name.
-When creating several documents, every attachment must be referenced by at least
+When publishing several documents, every attachment must be referenced by at least
 one document. Shared attachments upload only once.
 
 The target is a positive PR number or a PR URL. Prefer an explicit `--repo
@@ -126,8 +148,10 @@ The target is a positive PR number or a PR URL. Prefer an explicit `--repo
 A PR URL selects its own host and repository, overriding repository selection.
 Otherwise repository selection uses `--repo`, `GH_REPO`, or the current checkout.
 
-`--name` must start and end with an ASCII letter or digit. Between them it may
-contain ASCII letters, digits, spaces, periods, hyphens, and underscores.
+Names must start with a letter or number and end with a letter, number, or
+combining mark. Between them they may contain letters, numbers, combining marks,
+spaces, periods, hyphens, and underscores, including Unicode. Names are at most
+231 characters and can't be only ASCII digits.
 
 The artifact is associated with the resolved PR head commit by default. To
 associate results with the commit actually tested, pass `--commit` with its
@@ -140,36 +164,45 @@ default view after new commits.
 ```sh
 gh pr-artifact edit 123 7 --repo OWNER/REPO --body-file ./report.md
 gh pr-artifact edit 123 7 --repo OWNER/REPO --attach ./screenshots/after.png
+gh pr-artifact edit 123 7 --repo OWNER/REPO --commit FULL_OID
+gh pr-artifact edit 123 7 --repo OWNER/REPO --restore-version 2
+gh pr-artifact edit 123 test-results --repo OWNER/REPO --body-file ./results.md
 ```
 
-`create` refuses an existing artifact with the same name and creator, checking
-across commits. `edit` requires an existing artifact number, preserves its name,
-type, and commit association, and replaces the complete body when a body flag is
-supplied. With only `--attach`, it appends attachments to the current body.
-`--commit` changes the association; an empty value removes it.
+`edit` works on any artifact on the PR, including other users' artifacts, so
+confirm the artifact number with `list` or `view` first. Each edit saves a new version. It replaces the complete body when a
+body flag is supplied. With only `--attach`, it appends attachments to the current
+body. The name and type never change. The commit association is kept unless
+`--commit` sets a new full OID; the API can't remove an association, so
+`--commit ''` is refused.
 
-PR API writes are name-based and limited to your own artifacts. The CLI checks
-ownership using the authenticated user and refuses ambiguous names. Credentials
-must support `GET /user`; installation-only credentials cannot be identified this
-way. Existence checks and number-to-name lookups are not atomic with writes or
-deletions; concurrent changes can affect what a name identifies. If a create
-updates an artifact that appeared after its check, it reports `updated`
-with a warning and exits nonzero; do not retry blindly.
+`--restore-version N` saves version N's body, and its commit association when it
+has one, as a new version. Check the edit history with `view` first. If the
+artifact already matches, nothing is saved and the status is `skipped`.
 
-Renaming, edit history, restoration, and artifact page URLs are not exposed by
-the PR API. Do not invent URLs or emulate a rename by creating and deleting
-artifacts.
+Editing by name selects only your own artifact; the API returns not found when
+you have none and refuses ambiguous names. With `--body`, `--body-file`, or
+`--commit`, a name goes straight to the API and works with installation tokens
+such as `GITHUB_TOKEN`. With `--attach` or `--restore-version`, the CLI first looks
+up your artifact's number, which requires credentials that support `GET /user`.
+For appending attachments, changing the commit, or restoring a version by name,
+use `edit`; to replace content by name, `publish` also works.
+
+Renaming artifacts is not supported by the PR API. Do not emulate a rename by
+creating and deleting artifacts.
 
 ## Delete artifacts
 
 ```sh
 gh pr-artifact delete 123 7 8 --repo OWNER/REPO --yes
+gh pr-artifact delete 123 test-results --repo OWNER/REPO --yes
 ```
 
 Obtain any required user approval for the exact target artifacts before deleting.
 Deletion cannot be undone. In a terminal, omitting `--yes` prompts for confirmation;
-when prompting is unavailable, `--yes` is required. Only your own unambiguous named
-artifacts can be deleted. Successful piped deletion is silent; terminal success
+when prompting is unavailable, `--yes` is required. Any artifact on the PR can be
+deleted by number, including other users' artifacts. A name deletes only your own
+artifact with that name. Successful piped deletion is silent; terminal success
 messages and all deletion failures go to stderr. Multiple deletions can partially
 succeed: check the exit status and reported artifact numbers before retrying.
 
@@ -192,7 +225,7 @@ For example, with `report.md` and `screenshots/` in the working directory:
 Publish the body and explicitly attach each file:
 
 ```sh
-gh pr-artifact create 123 --repo OWNER/REPO \
+gh pr-artifact publish 123 --repo OWNER/REPO \
   --name visual-report --body-file ./report.md \
   --attach ./screenshots/before.png \
   --attach ./screenshots/after.png
@@ -209,7 +242,7 @@ user-attachment URLs. An uploaded file with no rewritten reference is appended.
 For an appended image, supply alt text with a quoted argument:
 
 ```sh
-gh pr-artifact create 123 --repo OWNER/REPO \
+gh pr-artifact publish 123 --repo OWNER/REPO \
   --name visual-report --body 'Updated login form.' \
   --attach './screenshots/after.png#Login form after the change'
 ```
@@ -218,7 +251,7 @@ Image alt text already present in the body is preserved. Videos accept no
 `#alt text`. To append a playable recording, attach it without a body reference:
 
 ```sh
-gh pr-artifact create 123 --repo OWNER/REPO \
+gh pr-artifact publish 123 --repo OWNER/REPO \
   --name demo --body 'Login flow recording.' --attach ./demo.mp4
 ```
 
@@ -236,7 +269,7 @@ rejected. Paths inside code fences and inline code are not rewritten.
 
 ## Verify the result and handle failures
 
-Check both the exit status and output. In non-TTY output, `create` and `edit` emit
+Check both the exit status and output. In non-TTY output, `publish` and `edit` emit
 five tab-separated fields, not JSON:
 
 ```text
@@ -244,8 +277,9 @@ status    artifact-number    name    source    reason
 ```
 
 `source` is the body file path, `-` for stdin, or empty for `--body`. Empty
-fields are significant. Full success has status `created` or `updated`, an
-artifact number, an empty reason, and exit status zero. Validation errors may instead be
+fields are significant. Full success has status `created`, `updated`, or `restored`,
+an artifact number, an empty reason, and exit status zero. `skipped` means a
+restore found nothing to change. Validation errors may instead be
 reported on stderr without a tab-separated record.
 
 Uploads stop at the first failure. If no file uploaded, an upload failure
@@ -255,7 +289,7 @@ attachment failure keeps status `created` or `updated` with a nonempty reason an
 a nonzero exit status. Report it as partial success, not as a completed publication.
 References to failed or unattempted uploads remain unchanged.
 
-An artifact save that returns HTTP 503 is retried up to twice. If all attempts
+An artifact save or edit that returns HTTP 503 is retried up to twice. If all attempts
 fail, inspect the reported error and the saved artifact before deciding whether
 to retry manually.
 
@@ -264,4 +298,4 @@ undone through this extension, and retrying can upload the same files again.
 Do not blindly retry a failed or partial publication. Inspect the error and
 saved artifact, fix the cause, and follow approval requirements for a corrected
 publication. Report the artifact number, name, target PR, and any remaining
-failure; do not invent an artifact URL from its number.
+failure. Use the `url` JSON field from `view` or `list` for the artifact's page.

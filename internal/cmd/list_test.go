@@ -15,8 +15,8 @@ func TestList(t *testing.T) {
 	oid := strings.Repeat("a", 40)
 	updated := time.Now().UTC().Truncate(time.Second).Add(-150 * time.Minute)
 	artifacts := []api.Artifact{
-		{Number: 1, Name: "visual report", CommitOID: oid, UpdatedAt: &updated},
-		{Number: 2, Name: "visual report", CommitOID: oid},
+		{Number: 1, Name: "visual report", Type: api.ArtifactTypeGeneric, CommitOID: oid, UpdatedAt: &updated},
+		{Number: 2, Name: "visual report", Type: api.ArtifactTypeEmbeddedHTML, CommitOID: oid},
 	}
 	tests := []struct {
 		name       string
@@ -31,14 +31,14 @@ func TestList(t *testing.T) {
 			name:      "repository flag",
 			args:      []string{"list", "12", "-R", "octo/other"},
 			artifacts: artifacts,
-			want:      "1\tvisual report\t" + oid + "\t" + updated.Format(time.RFC3339) + "\n2\tvisual report\t" + oid + "\t\n",
+			want:      "1\tvisual report\tgeneric\t" + oid + "\t" + updated.Format(time.RFC3339) + "\n2\tvisual report\tembedded_html\t" + oid + "\t\n",
 			repo:      repository.Repository{Host: "github.com", Owner: "octo", Name: "other"},
 		},
 		{
 			name:      "URL selects host and repository",
 			args:      []string{"list", "https://git.example.com/team/project/pull/12", "-R", "ignored/repo"},
 			artifacts: artifacts,
-			want:      "1\tvisual report\t" + oid + "\t" + updated.Format(time.RFC3339) + "\n2\tvisual report\t" + oid + "\t\n",
+			want:      "1\tvisual report\tgeneric\t" + oid + "\t" + updated.Format(time.RFC3339) + "\n2\tvisual report\tembedded_html\t" + oid + "\t\n",
 			repo:      repository.Repository{Host: "git.example.com", Owner: "team", Name: "project"},
 		},
 		{
@@ -46,23 +46,38 @@ func TestList(t *testing.T) {
 			args:      []string{"list", "12"},
 			tty:       true,
 			artifacts: artifacts,
-			want:      "\nShowing 2 artifacts on octo/project#12\n\nNUMBER  NAME           COMMIT   UPDATED\n1       visual report  aaaaaaa  about 2 hours ago\n2       visual report  aaaaaaa  \n",
+			want:      "\nShowing 2 artifacts on octo/project#12\n\nNUMBER  NAME           TYPE           COMMIT   UPDATED\n1       visual report  generic        aaaaaaa  about 2 hours ago\n2       visual report  embedded_html  aaaaaaa  \n",
 			repo:      repository.Repository{Host: "github.com", Owner: "octo", Name: "project"},
 		},
 		{
 			name:      "single unassociated artifact",
 			args:      []string{"list", "12"},
 			tty:       true,
-			artifacts: []api.Artifact{{Number: 1, Name: "report"}},
-			want:      "\nShowing 1 artifact on octo/project#12\n\nNUMBER  NAME    COMMIT  UPDATED\n1       report          \n",
+			artifacts: []api.Artifact{{Number: 1, Name: "report", Type: api.ArtifactTypeGeneric}},
+			want:      "\nShowing 1 artifact on octo/project#12\n\nNUMBER  NAME    TYPE     COMMIT  UPDATED\n1       report  generic          \n",
 			repo:      repository.Repository{Host: "github.com", Owner: "octo", Name: "project"},
 		},
 		{
 			name:      "unassociated artifact piped",
 			args:      []string{"list", "12"},
-			artifacts: []api.Artifact{{Number: 1, Name: "report"}},
-			want:      "1\treport\t\t\n",
+			artifacts: []api.Artifact{{Number: 1, Name: "report", Type: api.ArtifactTypeGeneric}},
+			want:      "1\treport\tgeneric\t\t\n",
 			repo:      repository.Repository{Host: "github.com", Owner: "octo", Name: "project"},
+		},
+		{
+			name:      "type filter",
+			args:      []string{"list", "12", "--type", "embedded_html", "--limit", "1"},
+			artifacts: append(artifacts, api.Artifact{Number: 3, Name: "coverage", Type: api.ArtifactTypeEmbeddedHTML}),
+			want:      "2\tvisual report\tembedded_html\t" + oid + "\t\n",
+			repo:      repository.Repository{Host: "github.com", Owner: "octo", Name: "project"},
+		},
+		{
+			name:       "type filter empty terminal",
+			args:       []string{"list", "12", "--type", "embedded_html"},
+			tty:        true,
+			artifacts:  []api.Artifact{{Number: 1, Name: "report", Type: api.ArtifactTypeGeneric}},
+			wantErrOut: "no artifacts match your search on octo/project#12\n",
+			repo:       repository.Repository{Host: "github.com", Owner: "octo", Name: "project"},
 		},
 		{
 			name: "empty piped",
@@ -147,7 +162,7 @@ func TestListTruncatesTerminalButNotPipedOutput(t *testing.T) {
 			if strings.Contains(out.String(), name) {
 				t.Fatal("terminal name was not truncated")
 			}
-		} else if want := "1\t" + name + "\t" + oid + "\t\n"; out.String() != want {
+		} else if want := "1\t" + name + "\t\t" + oid + "\t\n"; out.String() != want {
 			t.Fatalf("output %q, want %q", out.String(), want)
 		}
 	}
