@@ -70,6 +70,8 @@ not use it in non-interactive sessions.
 `id`, `name`, `number`, `type`, `updatedAt`, `updatedByActor`, and `url`. `view` also
 offers `versions`: the edit history, newest first, each with `version`, `name`,
 `body`, `commitOid`, `actor`, and `createdAt`. A list is an array; a view is an object.
+`view` accepts only one of `--version`, `--json`, or `--web`. For an earlier
+version's body in JSON, select it from `--json versions` instead.
 Read operations do not publish shared content.
 
 ## Before publishing

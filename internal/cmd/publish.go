@@ -57,7 +57,7 @@ func NewPublishCmd(deps Dependencies) *cobra.Command {
 			$ gh pr-artifact publish 123 coverage.html
 
 			# Publish a document from standard input
-			$ cat results.log | gh pr-artifact create 123 --body-file - --name 'Test results'
+			$ cat results.log | gh pr-artifact publish 123 --body-file - --name 'Test results'
 
 			# Upload an image that the document references
 			$ gh pr-artifact publish 123 visual-report.md --attach ./screenshots/after.png
