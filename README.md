@@ -3,7 +3,8 @@
 `gh-pr-artifact` is a standalone GitHub CLI extension for publishing, editing,
 viewing, listing, and deleting pull request artifacts: generic Markdown and
 embedded HTML documents attached to a pull request, including native image and
-video attachments for Markdown artifacts. Its commands follow `gh issue artifact`.
+video attachments for Markdown artifacts. Its commands follow `gh issue artifact`
+and, like it, are in preview and subject to change.
 
 For agent instructions, see the [gh-pr-artifact skill](.github/skills/gh-pr-artifact/SKILL.md).
 
@@ -51,11 +52,11 @@ unsupported characters removed (`plan (1).md` becomes `plan 1.md`). `#<name>`
 names an individual file, and `--name` names a single artifact. `--body` and
 `--body-file -` require `--name`.
 
-Names must start with a letter or number, end with a letter, number, or
-combining mark, and contain only letters, numbers, combining marks, spaces,
-periods, hyphens, and underscores, up to 231 characters. Unicode letters and
-numbers are allowed. A name can't be only ASCII digits, since those select
-artifacts by number.
+The API checks names: they must start and end with a letter or number, and may
+contain letters, numbers, combining marks, spaces, periods, hyphens, and
+underscores, including Unicode. Avoid names made up only of ASCII digits, since
+`edit` and `delete` read those as artifact numbers. Content must be nonblank UTF-8
+text; binary content is refused.
 
 Documents are saved as `generic`, and `.html` or `.htm` files as `embedded_html`.
 `--type generic|embedded_html` sets the type of every document instead. The type
@@ -127,7 +128,7 @@ relative. When piped or redirected, output is headerless tab-separated rows of
 number, name, type, full commit OID, and RFC 3339 update timestamp. Missing
 commits or timestamps leave empty fields. An empty list exits successfully,
 producing no rows when piped and `no artifacts found on OWNER/REPO#123` on stderr
-in a terminal.
+in a terminal. In a terminal, `list` and `view` use your configured pager.
 
 ## Viewing artifacts
 
@@ -161,9 +162,11 @@ gh pr-artifact delete 123 test-results -R OWNER/REPO --yes
 
 `delete` deletes any artifact on the pull request by number, or your own
 artifact by name. Names go straight to the API, which refuses an ambiguous name. It requires
-confirmation in a terminal and `--yes` when prompting is unavailable. Deleted
-artifacts cannot be restored. Successful piped deletion is silent; terminal
-confirmations and all deletion failures go to stderr.
+confirmation in a terminal and `--yes` when prompting is unavailable, including
+when `GH_PROMPT_DISABLED` is set or prompts are disabled in gh's config. Declining
+the prompt exits with status 2. Deleted artifacts cannot be restored. Successful
+piped deletion is silent; terminal confirmations and all deletion failures go to
+stderr, with piped failures as `<number-or-name>: <reason>`.
 
 ## Differences from issue artifacts
 
@@ -177,11 +180,12 @@ builds them from the pull request and artifact number.
 ## Write results
 
 When piped, `publish` and `edit` emit five tab-separated fields:
-`status`, `artifact-number`, `name`, `source`, and `reason`. Successful statuses are
+`status`, `artifact-number`, `name`, `source`, and `reason`. `source` is the file
+path as typed, without any `#<name>`. Successful statuses are
 `created`, `updated`, or `restored`; `skipped` means nothing needed saving. A saved
 artifact with an attachment failure keeps its success status but has a nonempty
-reason and a nonzero exit status. Failed saves use `failed`. Some validation and
-preflight errors are reported directly on stderr.
+reason and a nonzero exit status. Failed saves use `failed`. Usage errors are
+reported on stderr followed by the command's usage.
 
 ## Markdown attachments
 
@@ -233,8 +237,7 @@ GitHub CLI issue and pull request commands. Uploads require write access to the
 target repository. In GitHub Actions on github.com, the extension uses the
 PR-artifact upload-grant flow automatically; the feature must be enabled and the
 workflow token needs `contents: write` and `pull-requests: write`. Enterprise
-Server uploads remain unsupported. A 503 from an artifact save or edit is retried
-up to twice, respecting `Retry-After` for up to five seconds per retry.
+Server uploads remain unsupported.
 
 ## Installation
 
@@ -249,6 +252,15 @@ gh extension upgrade github/gh-pr-artifact
 ```
 
 ## Development
+
+The code is laid out to move into cli/cli as `gh pr artifact` with few changes.
+Commands live in `pkg/cmd/pr/artifact`, mirroring `pkg/cmd/issue/artifact`, and
+use gh's public packages (`api`, `pkg/cmdutil`, `pkg/iostreams`, `pkg/httpmock`).
+`internal/ghrepo`, `internal/text`, `internal/tableprinter`, and `internal/safeurl`
+copy the parts of gh's internal packages of the same names that the commands use,
+and `internal/factory` stands in for `cmdutil.Factory`. `internal/attachments`
+follows gh's package, with an upload-grant option for pull requests. Building
+requires Go 1.27.
 
 ```sh
 go test ./...

@@ -10,7 +10,8 @@ Use `gh pr-artifact list` to discover existing artifacts and
 stable name. Use `edit` with the artifact number to replace its body, append
 attachments, change its commit, or restore an earlier version. `view` reads an
 artifact and its edit history, and `delete` removes artifacts. This extension
-does not edit the PR description or post a comment.
+does not edit the PR description or post a comment. The commands are in preview
+and subject to change.
 
 Commands that act on existing artifacts take a PR and artifact numbers, such as
 `123 7`, or artifact URLs, such as `https://github.com/OWNER/REPO/pull/123/artifacts/7`.
@@ -128,8 +129,8 @@ gh pr-artifact publish 123 --repo OWNER/REPO \
 ```
 
 Supply exactly one of `--body` or `--body-file`. `--body-file -` reads standard
-input. Inline bodies and stdin require `--name`. The body must be nonblank UTF-8
-text without NUL bytes. Documents are `generic`, except `.html` and `.htm` files,
+input. Inline bodies and stdin require `--name`. The body must be nonblank UTF-8 text;
+binary content is refused. Documents are `generic`, except `.html` and `.htm` files,
 which are `embedded_html`; `--type generic|embedded_html` sets every document's
 type instead. The type can't change later. The CLI shows HTML source as text and
 does not render it. File attachments are supported only for generic Markdown artifacts.
@@ -150,10 +151,10 @@ The target is a positive PR number or a PR URL. Prefer an explicit `--repo
 A PR URL selects its own host and repository, overriding repository selection.
 Otherwise repository selection uses `--repo`, `GH_REPO`, or the current checkout.
 
-Names must start with a letter or number and end with a letter, number, or
-combining mark. Between them they may contain letters, numbers, combining marks,
-spaces, periods, hyphens, and underscores, including Unicode. Names are at most
-231 characters and can't be only ASCII digits.
+The API checks names: they must start and end with a letter or number, and may
+contain letters, numbers, combining marks, spaces, periods, hyphens, and
+underscores, including Unicode. Avoid names made up only of ASCII digits, since
+`edit` and `delete` read those as artifact numbers.
 
 The artifact is associated with the resolved PR head commit by default. To
 associate results with the commit actually tested, pass `--commit` with its
@@ -205,8 +206,10 @@ Deletion cannot be undone. In a terminal, omitting `--yes` prompts for confirmat
 when prompting is unavailable, `--yes` is required. Any artifact on the PR can be
 deleted by number, including other users' artifacts. A name deletes only your own
 artifact with that name. Successful piped deletion is silent; terminal success
-messages and all deletion failures go to stderr. Multiple deletions can partially
-succeed: check the exit status and reported artifact numbers before retrying.
+messages and all deletion failures go to stderr; piped failures read
+`<number-or-name>: <reason>`. Declining the prompt exits with status 2. Multiple
+deletions can partially succeed: check the exit status and reported artifact
+numbers before retrying.
 
 ## Include images or videos
 
@@ -278,11 +281,11 @@ five tab-separated fields, not JSON:
 status    artifact-number    name    source    reason
 ```
 
-`source` is the body file path, `-` for stdin, or empty for `--body`. Empty
-fields are significant. Full success has status `created`, `updated`, or `restored`,
-an artifact number, an empty reason, and exit status zero. `skipped` means a
-restore found nothing to change. Validation errors may instead be
-reported on stderr without a tab-separated record.
+`source` is the file path (without any `#<name>`), `-` for stdin, or empty for
+`--body`. Empty fields are significant. Full success has status `created`,
+`updated`, or `restored`, an artifact number, an empty reason, and exit status
+zero. `skipped` means a restore found nothing to change. Validation errors are
+instead reported on stderr, followed by usage, without a tab-separated record.
 
 Uploads stop at the first failure. If no file uploaded, an upload failure
 prevents the artifact save. If some files uploaded, the extension still tries
@@ -290,10 +293,6 @@ to save the body with those successful uploads. A saved artifact with an
 attachment failure keeps status `created` or `updated` with a nonempty reason and
 a nonzero exit status. Report it as partial success, not as a completed publication.
 References to failed or unattempted uploads remain unchanged.
-
-An artifact save or edit that returns HTTP 503 is retried up to twice. If all attempts
-fail, inspect the reported error and the saved artifact before deciding whether
-to retry manually.
 
 A failed save can leave already uploaded files orphaned. Uploads cannot be
 undone through this extension, and retrying can upload the same files again.

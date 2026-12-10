@@ -14,30 +14,6 @@ type UploadResult struct {
 	ReplaceOperations int
 }
 
-// UploadFunc uploads one validated asset and returns its native attachment URL.
-type UploadFunc func(context.Context, UserAsset) (string, error)
-
-// Uploader rewrites Markdown around assets uploaded by Upload.
-type Uploader struct {
-	upload UploadFunc
-}
-
-// NewUploader creates an uploader backed by upload.
-func NewUploader(upload UploadFunc) *Uploader {
-	return &Uploader{upload: upload}
-}
-
-// Validate checks whether md can safely reference assets before any upload.
-func Validate(md, markdownDir string, assets []UserAsset) error {
-	return ValidateDocuments([]Document{{Markdown: md, Dir: markdownDir}}, assets)
-}
-
-// ValidateDocuments checks all references before any remote work.
-func ValidateDocuments(docs []Document, assets []UserAsset) error {
-	_, err := newAttachableDocuments(docs, assets)
-	return err
-}
-
 // Document is Markdown for UploadAndAttachDocuments to attach files to.
 type Document struct {
 	// Markdown is the text whose references to attached files are rewritten.
@@ -147,10 +123,6 @@ func (u *Uploader) UploadAndAttachDocuments(ctx context.Context, docs []Document
 	urls := make([]string, len(assets))
 	var uploadErr error
 	for i, a := range assets {
-		if u.upload == nil {
-			uploadErr = errors.New("attachment uploader is not configured")
-			break
-		}
 		assetURL, err := u.upload(ctx, a)
 		if err != nil {
 			// Stopping at the first failure. It makes recovery much simpler.

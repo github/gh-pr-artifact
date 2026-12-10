@@ -1,11 +1,18 @@
 This project includes adapted source from GitHub CLI:
 
   Project: cli/cli
-  Revision: eeb44bc432c0107de002dadd34a61b4e2bd15882
-  Source: internal/attachments/{attach.go,flags.go,references.go,userasset.go}
+  Revision: v2.106.1
   License: MIT
 
-The snapshot preserves GitHub CLI's explicit-file validation, alt text,
-image/video rendering, Markdown destination rewriting, and append behavior.
-Changes are limited to the upload callback, exported validated-file metadata,
-and removal of dependencies on cli/cli internal packages.
+  Source: internal/attachments/{attach.go,doc.go,flags.go,references.go,test.go,userasset.go}
+  and their tests. client.go follows gh's internal/attachments/client.go, with an
+  upload-grant reservation option for pull request artifacts in place of the
+  viewer permission check.
+
+  Source: internal/text/text.go, internal/tableprinter/table_printer.go,
+  internal/safeurl/safeurl.go, unchanged apart from import paths, and
+  internal/ghrepo/repo.go, a subset without gh's ghinstance package.
+
+  Source: pkg/cmd/issue/artifact, adapted for pull requests in
+  pkg/cmd/pr/artifact, including shared/results.go and the tests of
+  shared/results.go and shared/content.go.

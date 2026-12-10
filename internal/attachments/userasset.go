@@ -3,11 +3,12 @@ package attachments
 import (
 	"errors"
 	"fmt"
-	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/github/gh-pr-artifact/internal/text"
 )
 
 // maxImageBytes is the largest image gh uploads.
@@ -41,10 +42,6 @@ type UserAsset interface {
 	// Path is the file as the user wrote it, so a caller naming it back names
 	// what they typed.
 	Path() string
-	Name() string
-	ContentType() string
-	Size() int64
-	Open() (io.ReadCloser, error)
 
 	rendersAsPlayer() bool
 	getAsset() asset
@@ -56,27 +53,6 @@ type asset struct {
 	info        fs.FileInfo
 	alt         string
 	contentType string
-}
-
-func (a asset) Name() string        { return filepath.Base(a.path) }
-func (a asset) ContentType() string { return a.contentType }
-func (a asset) Size() int64         { return a.info.Size() }
-
-func (a asset) Open() (io.ReadCloser, error) {
-	f, err := os.Open(a.path)
-	if err != nil {
-		return nil, err
-	}
-	current, err := f.Stat()
-	if err != nil {
-		f.Close()
-		return nil, err
-	}
-	if !os.SameFile(a.info, current) || current.Size() != a.info.Size() {
-		f.Close()
-		return nil, fmt.Errorf("%s changed after validation", a.path)
-	}
-	return f, nil
 }
 
 // imageAsset renders as a markdown image.
@@ -147,8 +123,7 @@ func newAsset(path, alt string) (UserAsset, error) {
 	if err != nil {
 		// Drop the syscall name so the message names the file, not the
 		// operation gh performed on it.
-		var pathErr *fs.PathError
-		if errors.As(err, &pathErr) {
+		if pathErr, ok := errors.AsType[*fs.PathError](err); ok {
 			return nil, fmt.Errorf("%s: %w", path, pathErr.Err)
 		}
 		return nil, err
@@ -188,11 +163,7 @@ func checkMaxSize(a asset, maxBytes int64, kind string) error {
 	if a.info.Size() <= maxBytes {
 		return nil
 	}
-	return fmt.Errorf("%s: %s must be at most %s", a.path, kind, formatSize(maxBytes))
-}
-
-func formatSize(size int64) string {
-	return fmt.Sprintf("%.1f MB", float64(size)/(1024*1024))
+	return fmt.Errorf("%s: %s must be at most %s", a.path, kind, text.FormatSize(maxBytes))
 }
 
 // supportedContentType maps a file extension to the content type the endpoint
