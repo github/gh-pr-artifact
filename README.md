@@ -3,19 +3,51 @@
 `gh-pr-artifact` is a standalone GitHub CLI extension for publishing, editing,
 viewing, listing, and deleting pull request artifacts: generic Markdown and
 embedded HTML documents attached to a pull request, including native image and
-video attachments for Markdown artifacts. Its commands follow `gh issue artifact`
-and, like it, are in preview and subject to change.
+video attachments for Markdown artifacts. Its commands follow `gh issue artifact`.
 
-For agent instructions, see the [gh-pr-artifact skill](.github/skills/gh-pr-artifact/SKILL.md).
+Pull request artifacts are in public preview and subject to change. Access
+during the preview is granted per user.
 
-## Usage
+## Installation
 
 ```sh
-gh pr-artifact publish 123 --repo OWNER/REPO \
-  --name visual-report --body-file report.md \
-  --attach ./screenshots/before.png \
-  --attach ./screenshots/after.png
+gh extension install github/gh-pr-artifact
 ```
+
+Requires the [GitHub CLI](https://cli.github.com/) (`gh`) v2.0+.
+
+### Upgrade
+
+```sh
+gh extension upgrade github/gh-pr-artifact
+```
+
+## AI agent integration
+
+Install the gh-pr-artifact skill so your AI coding agent knows how to work with
+pull request artifacts and the `gh pr-artifact` CLI:
+
+```sh
+gh skill install github/gh-pr-artifact
+```
+
+## Quick start
+
+```sh
+# Publish a Markdown report to pull request 123 in the current repository
+gh pr-artifact publish 123 report.md
+
+# List the pull request's artifacts
+gh pr-artifact list 123
+
+# View artifact 7
+gh pr-artifact view 123 7
+
+# Update your report with a new version
+gh pr-artifact edit 123 report.md --body-file report.md
+```
+
+## Usage
 
 The pull request may be a number or URL. A URL selects its own host and
 repository; otherwise `--repo`, `GH_REPO`, or the current checkout is used.
@@ -235,44 +267,24 @@ URLs and do not accept alt text.
 Attachments use the same repository-scoped user-attachment upload endpoint as
 GitHub CLI issue and pull request commands. Uploads require write access to the
 target repository. In GitHub Actions on github.com, the extension uses the
-PR-artifact upload-grant flow automatically; the feature must be enabled and the
-workflow token needs `contents: write` and `pull-requests: write`. Enterprise
-Server uploads remain unsupported.
+PR-artifact upload-grant flow automatically; the workflow token needs
+`contents: write` and `pull-requests: write`. Enterprise Server uploads remain
+unsupported.
 
-## Installation
+## Contributing
 
-```sh
-gh extension install github/gh-pr-artifact
-```
+See [CONTRIBUTING.md](CONTRIBUTING.md) for development setup and testing instructions.
 
-## Upgrade
+## License
 
-```sh
-gh extension upgrade github/gh-pr-artifact
-```
+This project is licensed under the terms of the MIT open source license. Please
+refer to the [LICENSE](LICENSE) file for the full terms. It includes source
+adapted from [GitHub CLI](https://github.com/cli/cli); see [NOTICE](NOTICE).
 
-## Development
+## Maintainers
 
-The code is laid out to move into cli/cli as `gh pr artifact` with few changes.
-Commands live in `pkg/cmd/pr/artifact`, mirroring `pkg/cmd/issue/artifact`, and
-use gh's public packages (`api`, `pkg/cmdutil`, `pkg/iostreams`, `pkg/httpmock`).
-`internal/ghrepo`, `internal/text`, `internal/tableprinter`, and `internal/safeurl`
-copy the parts of gh's internal packages of the same names that the commands use,
-and `internal/factory` stands in for `cmdutil.Factory`. `internal/attachments`
-follows gh's package, with an upload-grant option for pull requests. Building
-requires Go 1.27.
+See [CODEOWNERS](CODEOWNERS)
 
-```sh
-go test ./...
-go vet ./...
-go build -o gh-pr-artifact .
-./gh-pr-artifact --help
-```
+## Support
 
-Pushing a `v*` tag runs the release workflow, which publishes precompiled
-binaries for supported platforms. For example:
-
-```sh
-git tag v0.1.0
-git push origin v0.1.0
-```
+See [SUPPORT.md](SUPPORT.md)
