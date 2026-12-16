@@ -602,6 +602,7 @@ func TestNewUploader(t *testing.T) {
 		name          string
 		githubActions string
 		codespaces    string
+		githubToken   string
 		ghToken       string
 		repo          ghrepo.Interface
 		httpErr       error
@@ -631,26 +632,29 @@ func TestNewUploader(t *testing.T) {
 		{
 			name:        "in a codespace on github.com with its GITHUB_TOKEN, reserves each upload for the pull request",
 			codespaces:  "true",
+			githubToken: "ghu_codespace",
 			repo:        ghrepo.New("octo", "project"),
 			wantReserve: true,
 		},
 		{
-			name:       "in a codespace with a different GH_TOKEN, uploads without a reservation",
-			codespaces: "true",
-			ghToken:    "personal-token",
-			repo:       ghrepo.New("octo", "project"),
-		},
-		{
-			name:        "in a codespace with GH_TOKEN set to its GITHUB_TOKEN, reserves each upload for the pull request",
+			name:        "in a codespace with its token copied to GH_TOKEN and no GITHUB_TOKEN, reserves each upload for the pull request",
 			codespaces:  "true",
-			ghToken:     "codespace-token",
+			ghToken:     "ghu_codespace",
 			repo:        ghrepo.New("octo", "project"),
 			wantReserve: true,
 		},
 		{
-			name:       "in a codespace on a ghe.com host, uploads without a reservation",
-			codespaces: "true",
-			repo:       ghrepo.NewWithHost("octo", "project", "acme.ghe.com"),
+			name:        "in a codespace with a personal access token in GH_TOKEN, uploads without a reservation",
+			codespaces:  "true",
+			githubToken: "ghu_codespace",
+			ghToken:     "ghp_personal",
+			repo:        ghrepo.New("octo", "project"),
+		},
+		{
+			name:        "in a codespace on a ghe.com host, uploads without a reservation",
+			codespaces:  "true",
+			githubToken: "ghu_codespace",
+			repo:        ghrepo.NewWithHost("octo", "project", "acme.ghe.com"),
 		},
 		{
 			name:    "the HTTP client's error",
@@ -665,7 +669,7 @@ func TestNewUploader(t *testing.T) {
 			t.Setenv("GITHUB_ACTIONS", tt.githubActions)
 			t.Setenv("CODESPACES", tt.codespaces)
 			t.Setenv("GH_TOKEN", tt.ghToken)
-			t.Setenv("GITHUB_TOKEN", "codespace-token")
+			t.Setenv("GITHUB_TOKEN", tt.githubToken)
 			assets := attachments.NewTestAssets(t, "shot.png")
 			reg := &httpmock.Registry{}
 			defer reg.Verify(t)
