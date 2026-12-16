@@ -91,8 +91,9 @@ Read operations do not publish shared content.
    install it with `gh extension install github/gh-pr-artifact` when authorized.
    Attachment uploads require write access to the target repository and are
    not supported on GitHub Enterprise Server. In GitHub Actions on github.com,
-   uploads use the PR-artifact grant flow and require the upload feature flag plus
-   `contents: write` and `pull-requests: write` workflow permissions.
+   uploads use the PR-artifact grant flow and require `contents: write` and
+   `pull-requests: write` workflow permissions. In a codespace on github.com
+   using the codespace's `GITHUB_TOKEN`, uploads also use the grant flow.
 3. Prepare the body locally and inspect all files for secrets or unintended
    content. Resolve attachment paths before running the command.
 4. Follow the user's publishing approval requirements. When confirmation is

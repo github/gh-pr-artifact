@@ -601,6 +601,8 @@ func TestNewUploader(t *testing.T) {
 	tests := []struct {
 		name          string
 		githubActions string
+		codespaces    string
+		ghToken       string
 		repo          ghrepo.Interface
 		httpErr       error
 		wantReserve   bool
@@ -627,6 +629,23 @@ func TestNewUploader(t *testing.T) {
 			repo:          ghrepo.New("octo", "project"),
 		},
 		{
+			name:        "in a codespace on github.com with its GITHUB_TOKEN, reserves each upload for the pull request",
+			codespaces:  "true",
+			repo:        ghrepo.New("octo", "project"),
+			wantReserve: true,
+		},
+		{
+			name:       "in a codespace with GH_TOKEN, uploads without a reservation",
+			codespaces: "true",
+			ghToken:    "personal-token",
+			repo:       ghrepo.New("octo", "project"),
+		},
+		{
+			name:       "in a codespace on a ghe.com host, uploads without a reservation",
+			codespaces: "true",
+			repo:       ghrepo.NewWithHost("octo", "project", "acme.ghe.com"),
+		},
+		{
 			name:    "the HTTP client's error",
 			repo:    ghrepo.New("octo", "project"),
 			httpErr: errors.New("no token"),
@@ -637,6 +656,9 @@ func TestNewUploader(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Setenv("GITHUB_ACTIONS", tt.githubActions)
+			t.Setenv("CODESPACES", tt.codespaces)
+			t.Setenv("GH_TOKEN", tt.ghToken)
+			t.Setenv("GITHUB_TOKEN", "codespace-token")
 			assets := attachments.NewTestAssets(t, "shot.png")
 			reg := &httpmock.Registry{}
 			defer reg.Verify(t)

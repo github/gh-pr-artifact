@@ -268,8 +268,10 @@ Attachments use the same repository-scoped user-attachment upload endpoint as
 GitHub CLI issue and pull request commands. Uploads require write access to the
 target repository. In GitHub Actions on github.com, the extension uses the
 PR-artifact upload-grant flow automatically; the workflow token needs
-`contents: write` and `pull-requests: write`. Enterprise Server uploads remain
-unsupported.
+`contents: write` and `pull-requests: write`. In a codespace on github.com, the
+extension also uses the grant flow when it authenticates with the codespace's
+`GITHUB_TOKEN`; a `GH_TOKEN` takes precedence and uploads without a grant.
+Enterprise Server uploads remain unsupported.
 
 ## Contributing
 

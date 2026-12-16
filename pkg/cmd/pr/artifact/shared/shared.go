@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/cli/cli/v2/pkg/cmdutil"
+	ghauth "github.com/cli/go-gh/v2/pkg/auth"
 	"github.com/github/gh-pr-artifact/internal/attachments"
 	"github.com/github/gh-pr-artifact/internal/factory"
 	"github.com/github/gh-pr-artifact/internal/ghrepo"
@@ -308,18 +309,30 @@ func ValidateCommit(value string, allowSelectors bool) error {
 
 // NewUploader returns the uploader for a command's --attach files, which
 // upload against the pull request's repository with the token for its host.
-// In GitHub Actions on github.com, each upload first reserves an upload grant
-// for the pull request, which is how an Actions token can upload.
+// On github.com, in GitHub Actions or with a codespace's GITHUB_TOKEN, each
+// upload first reserves an upload grant for the pull request, which is how
+// those tokens can upload.
 func NewUploader(httpClient func() (*http.Client, error), repo ghrepo.Interface, pull *client.PullRequest) (*attachments.Uploader, error) {
 	hc, err := httpClient()
 	if err != nil {
 		return nil, err
 	}
 	var reservation *attachments.Reservation
-	if os.Getenv("GITHUB_ACTIONS") == "true" && strings.EqualFold(repo.RepoHost(), "github.com") {
+	if strings.EqualFold(repo.RepoHost(), "github.com") && (os.Getenv("GITHUB_ACTIONS") == "true" || usesCodespaceToken()) {
 		reservation = &attachments.Reservation{PullRequest: pull.Number}
 	}
 	return attachments.NewUploader(hc, repo.RepoHost(), pull.RepositoryID, reservation)
+}
+
+// usesCodespaceToken reports whether github.com requests use the GITHUB_TOKEN
+// a codespace sets. GH_TOKEN, such as a personal access token set as a
+// codespace secret, takes precedence and uploads without a grant.
+func usesCodespaceToken() bool {
+	if os.Getenv("CODESPACES") != "true" {
+		return false
+	}
+	_, source := ghauth.TokenFromEnvOrConfig("github.com")
+	return source == "GITHUB_TOKEN"
 }
 
 // ShortOID abbreviates a commit OID to seven characters for the terminal.

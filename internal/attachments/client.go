@@ -28,7 +28,8 @@ type Uploader struct {
 
 // Reservation is the pull request artifact upload grant. Before each upload,
 // the uploader asks the endpoint for an upload token for the file, then sends
-// the token with the upload. GitHub Actions tokens can only upload with one.
+// the token with the upload. GitHub Actions and codespace GITHUB_TOKENs can
+// only upload with one.
 type Reservation struct {
 	// PullRequest is the pull request the files are attached to, in the
 	// repository the uploads are made against.
