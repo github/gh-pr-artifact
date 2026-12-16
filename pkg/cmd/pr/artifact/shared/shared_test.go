@@ -635,10 +635,17 @@ func TestNewUploader(t *testing.T) {
 			wantReserve: true,
 		},
 		{
-			name:       "in a codespace with GH_TOKEN, uploads without a reservation",
+			name:       "in a codespace with a different GH_TOKEN, uploads without a reservation",
 			codespaces: "true",
 			ghToken:    "personal-token",
 			repo:       ghrepo.New("octo", "project"),
+		},
+		{
+			name:        "in a codespace with GH_TOKEN set to its GITHUB_TOKEN, reserves each upload for the pull request",
+			codespaces:  "true",
+			ghToken:     "codespace-token",
+			repo:        ghrepo.New("octo", "project"),
+			wantReserve: true,
 		},
 		{
 			name:       "in a codespace on a ghe.com host, uploads without a reservation",

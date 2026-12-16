@@ -325,14 +325,16 @@ func NewUploader(httpClient func() (*http.Client, error), repo ghrepo.Interface,
 }
 
 // usesCodespaceToken reports whether github.com requests use the GITHUB_TOKEN
-// a codespace sets. GH_TOKEN, such as a personal access token set as a
-// codespace secret, takes precedence and uploads without a grant.
+// a codespace sets, including through GH_TOKEN. A different GH_TOKEN, such as a
+// personal access token set as a codespace secret, takes precedence and
+// uploads without a grant.
 func usesCodespaceToken() bool {
 	if os.Getenv("CODESPACES") != "true" {
 		return false
 	}
-	_, source := ghauth.TokenFromEnvOrConfig("github.com")
-	return source == "GITHUB_TOKEN"
+	codespaceToken := os.Getenv("GITHUB_TOKEN")
+	token, _ := ghauth.TokenFromEnvOrConfig("github.com")
+	return codespaceToken != "" && token == codespaceToken
 }
 
 // ShortOID abbreviates a commit OID to seven characters for the terminal.
