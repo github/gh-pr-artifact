@@ -269,9 +269,10 @@ GitHub CLI issue and pull request commands. Uploads require write access to the
 target repository. In GitHub Actions on github.com, the extension uses the
 PR-artifact upload-grant flow automatically; the workflow token needs
 `contents: write` and `pull-requests: write`. In a codespace on github.com, the
-extension also uses the grant flow when it authenticates with the codespace's
-`GITHUB_TOKEN`, including when it is copied to `GH_TOKEN`; other tokens, such
-as a personal access token, upload without a grant.
+extension also uses the grant flow when it authenticates with a GitHub App user
+token (`ghu_` prefix) from any source, such as the codespace's `GITHUB_TOKEN`
+or a copy of it in `GH_TOKEN`; other tokens, such as a personal access token,
+upload without a grant.
 Enterprise Server uploads remain unsupported.
 
 ## Contributing

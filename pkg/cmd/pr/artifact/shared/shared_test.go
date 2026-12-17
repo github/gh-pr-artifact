@@ -651,6 +651,11 @@ func TestNewUploader(t *testing.T) {
 			repo:        ghrepo.New("octo", "project"),
 		},
 		{
+			name:        "outside a codespace with a GitHub App user token, uploads without a reservation",
+			githubToken: "ghu_app_user",
+			repo:        ghrepo.New("octo", "project"),
+		},
+		{
 			name:        "in a codespace on a ghe.com host, uploads without a reservation",
 			codespaces:  "true",
 			githubToken: "ghu_codespace",
