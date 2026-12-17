@@ -569,6 +569,7 @@ func TestEditRun(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Setenv("GITHUB_ACTIONS", "")
+			t.Setenv("CODESPACES", "")
 			repo := ghrepo.New("monalisa", "monas-cafe")
 
 			// NewTestAssets moves into a new temporary directory, so it runs

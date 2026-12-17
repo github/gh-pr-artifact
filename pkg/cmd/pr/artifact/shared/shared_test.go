@@ -601,6 +601,9 @@ func TestNewUploader(t *testing.T) {
 	tests := []struct {
 		name          string
 		githubActions string
+		codespaces    string
+		githubToken   string
+		ghToken       string
 		repo          ghrepo.Interface
 		httpErr       error
 		wantReserve   bool
@@ -627,6 +630,38 @@ func TestNewUploader(t *testing.T) {
 			repo:          ghrepo.New("octo", "project"),
 		},
 		{
+			name:        "in a codespace on github.com with its GITHUB_TOKEN, reserves each upload for the pull request",
+			codespaces:  "true",
+			githubToken: "ghu_codespace",
+			repo:        ghrepo.New("octo", "project"),
+			wantReserve: true,
+		},
+		{
+			name:        "in a codespace with its token copied to GH_TOKEN and no GITHUB_TOKEN, reserves each upload for the pull request",
+			codespaces:  "true",
+			ghToken:     "ghu_codespace",
+			repo:        ghrepo.New("octo", "project"),
+			wantReserve: true,
+		},
+		{
+			name:        "in a codespace with a personal access token in GH_TOKEN, uploads without a reservation",
+			codespaces:  "true",
+			githubToken: "ghu_codespace",
+			ghToken:     "ghp_personal",
+			repo:        ghrepo.New("octo", "project"),
+		},
+		{
+			name:        "outside a codespace with a GitHub App user token, uploads without a reservation",
+			githubToken: "ghu_app_user",
+			repo:        ghrepo.New("octo", "project"),
+		},
+		{
+			name:        "in a codespace on a ghe.com host, uploads without a reservation",
+			codespaces:  "true",
+			githubToken: "ghu_codespace",
+			repo:        ghrepo.NewWithHost("octo", "project", "acme.ghe.com"),
+		},
+		{
 			name:    "the HTTP client's error",
 			repo:    ghrepo.New("octo", "project"),
 			httpErr: errors.New("no token"),
@@ -637,6 +672,9 @@ func TestNewUploader(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Setenv("GITHUB_ACTIONS", tt.githubActions)
+			t.Setenv("CODESPACES", tt.codespaces)
+			t.Setenv("GH_TOKEN", tt.ghToken)
+			t.Setenv("GITHUB_TOKEN", tt.githubToken)
 			assets := attachments.NewTestAssets(t, "shot.png")
 			reg := &httpmock.Registry{}
 			defer reg.Verify(t)

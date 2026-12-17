@@ -626,6 +626,7 @@ func TestPublishRun(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			repo := ghrepo.New("octo", "project")
 			t.Setenv("GITHUB_ACTIONS", "")
+			t.Setenv("CODESPACES", "")
 
 			// NewTestAssets moves into a new temporary directory, so it runs
 			// before anything else is written there.
