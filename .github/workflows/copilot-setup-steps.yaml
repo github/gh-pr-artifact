@@ -1,0 +1,24 @@
+name: "Copilot Setup Steps"
+
+on:
+  workflow_dispatch:
+
+jobs:
+  # The job must be named `copilot-setup-steps` for Copilot to use it.
+  copilot-setup-steps:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout code
+        id: checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install agent primitives
+        if: ${{ !cancelled() && steps.checkout.outcome == 'success' }}
+        uses: github/agent-config/actions/apm-install@071ceb8e79f07b9ad37fb25836c63c39a5f840e5 # apm-install/v1.5.2
+        with:
+          client-id: ${{ secrets.APM_APP_CLIENT_ID }}
+          private-key: ${{ secrets.APM_APP_PRIVATE_KEY }}
